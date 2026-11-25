@@ -11,6 +11,8 @@ using Caster.Api.Domain.Services;
 using Caster.Api.Hubs;
 using Caster.Api.Infrastructure.Exceptions;
 using Caster.Api.Tests.Support;
+using Microsoft.AspNetCore.SignalR;
+using Microsoft.Extensions.Logging;
 
 namespace Caster.Api.Tests.Hubs;
 
@@ -485,12 +487,22 @@ public class ProjectHubTests(DatabaseFixture fixture) : DatabaseTestBase(fixture
     {
         ClaimsPrincipal user = principal.Build();
         var harness = new HubHarness(principal.UserId, user);
-        var hub = harness.Attach(new ProjectHub(
-            new OutputService(),
-            Db,
-            AuthorizationHarness.CreateCasterAuthorizationService(Db, user)));
+        var connections = new ProjectHubConnections();
+        var access = new ProjectHubAccess(
+            connections,
+            new ConnectionPrincipal(),
+            AuthorizationHarness.CreateCasterAuthorizationService(Db, user),
+            Substitute.For<HubLifetimeManager<ProjectHub>>(),
+            Substitute.For<ILogger<ProjectHubAccess>>());
+        var hub = harness.Attach(new ProjectHub(new OutputService(), Db, access, connections));
 
         return (hub, harness);
+    }
+
+    /// <summary>The harness's principal as it is: these tests give each caller fixed permissions.</summary>
+    private sealed class ConnectionPrincipal : IHubPrincipalRefresher
+    {
+        public Task<ClaimsPrincipal> RefreshAsync(HubCallerContext context, bool bypassCache) => Task.FromResult(context.User);
     }
 
     private static async Task<List<string>> Collect(IAsyncEnumerable<string> stream)

@@ -1,0 +1,149 @@
+// Copyright 2026 Carnegie Mellon University. All Rights Reserved.
+// Released under a MIT (SEI)-style license. See LICENSE.md in the project root for license information.
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Security.Claims;
+using System.Threading;
+using System.Threading.Tasks;
+using Caster.Api.Domain.Models;
+using Caster.Api.Hubs;
+using Caster.Api.Infrastructure.Exceptions;
+using Caster.Api.Tests.Support;
+using Microsoft.AspNetCore.SignalR;
+using Microsoft.Extensions.Logging;
+
+namespace Caster.Api.Tests.Hubs;
+
+/// <summary>
+/// <see cref="ProjectHubAccess"/> re-checking a connection's subscriptions when its user's permissions change:
+/// what it ends, what it keeps, and whose connections it looks at. The end-to-end paths, from a removed
+/// membership to the client, are in <see cref="ProjectHubConnectionTests"/>.
+/// </summary>
+public class ProjectHubAccessTests(DatabaseFixture fixture) : DatabaseTestBase(fixture)
+{
+    private readonly ProjectHubConnections _connections = new();
+    private readonly HubLifetimeManager<ProjectHub> _lifetime = Substitute.For<HubLifetimeManager<ProjectHub>>();
+    private readonly Principals _principals = new();
+
+    [Fact]
+    public async Task A_subscription_still_allowed_is_kept()
+    {
+        var project = TestData.Project();
+        await Seed(project);
+        var (access, harness) = Connect(new ClaimsPrincipalBuilder().WithProject(project.Id, ProjectPermission.ViewProject));
+        await Join(access, harness, project.Id);
+
+        await access.RevalidateUsersAsync([harness.UserId], Ct);
+
+        await _lifetime.DidNotReceive().RemoveFromGroupAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
+        await _lifetime.DidNotReceive().SendConnectionAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<object[]>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task A_subscription_no_longer_allowed_is_ended_and_the_client_told()
+    {
+        var project = TestData.Project();
+        await Seed(project);
+        var (access, harness) = Connect(new ClaimsPrincipalBuilder().WithProject(project.Id, ProjectPermission.ViewProject));
+        await Join(access, harness, project.Id);
+        _principals.Now[harness.UserId] = new ClaimsPrincipalBuilder().WithUserId(harness.UserId).Build();
+
+        await access.RevalidateUsersAsync([harness.UserId], Ct);
+
+        await _lifetime.Received(1).RemoveFromGroupAsync(HubHarness.ConnectionId, project.Id.ToString(), Arg.Any<CancellationToken>());
+        await _lifetime.Received(1).SendConnectionAsync(HubHarness.ConnectionId, ProjectHubMethods.SubscriptionsRevoked,
+            Arg.Is<object[]>(x => ((IEnumerable<HubSubscription>)x[0]).Single() == new HubSubscription(HubSubscription.Project, project.Id)),
+            Arg.Any<CancellationToken>());
+        await Assert.ThrowsAsync<ForbiddenException>(() => Join(access, harness, project.Id));
+    }
+
+    [Fact]
+    public async Task Only_the_named_users_connections_are_re_checked()
+    {
+        var project = TestData.Project();
+        await Seed(project);
+        var (access, harness) = Connect(new ClaimsPrincipalBuilder().WithProject(project.Id, ProjectPermission.ViewProject));
+        await Join(access, harness, project.Id);
+        _principals.Now[harness.UserId] = new ClaimsPrincipalBuilder().WithUserId(harness.UserId).Build();
+
+        await access.RevalidateUsersAsync([Guid.NewGuid()], Ct);
+
+        await _lifetime.DidNotReceive().RemoveFromGroupAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task A_group_left_or_a_closed_connection_is_no_longer_re_checked()
+    {
+        var project = TestData.Project();
+        await Seed(project);
+        var (access, harness) = Connect(new ClaimsPrincipalBuilder().WithProject(project.Id, ProjectPermission.ViewProject));
+        var (_, other) = Connect(new ClaimsPrincipalBuilder().WithProject(project.Id, ProjectPermission.ViewProject), "connection-2");
+        await Join(access, harness, project.Id);
+        await Join(access, other, project.Id);
+        await access.LeaveAsync(harness.Context, harness.Groups, project.Id.ToString());
+        _connections.Remove("connection-2");
+        _principals.Now[harness.UserId] = new ClaimsPrincipalBuilder().WithUserId(harness.UserId).Build();
+        _principals.Now[other.UserId] = new ClaimsPrincipalBuilder().WithUserId(other.UserId).Build();
+
+        await access.RevalidateUsersAsync([harness.UserId, other.UserId], Ct);
+
+        await _lifetime.DidNotReceive().RemoveFromGroupAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task A_check_that_fails_with_an_error_ends_the_subscription()
+    {
+        var (access, harness) = Connect(new ClaimsPrincipalBuilder());
+        await access.JoinAsync(harness.Context, harness.Groups, "group", new HubSubscription(HubSubscription.Project, Guid.Empty),
+            (_, user, _) => user == harness.User ? Task.FromResult(true) : throw new InvalidOperationException("database is down"));
+        _principals.Now[harness.UserId] = new ClaimsPrincipalBuilder().WithUserId(harness.UserId).Build();
+
+        await access.RevalidateUsersAsync([harness.UserId], Ct);
+
+        await _lifetime.Received(1).RemoveFromGroupAsync(HubHarness.ConnectionId, "group", Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task An_output_stream_no_longer_allowed_is_revoked()
+    {
+        var project = TestData.Project();
+        await Seed(project);
+        var (access, harness) = Connect(new ClaimsPrincipalBuilder().WithProject(project.Id, ProjectPermission.ViewProject));
+        using var stream = await access.OpenStreamAsync(harness.Context, new HubSubscription(HubSubscription.PlanOutput, project.Id),
+            (authorization, user, ct) => authorization.Authorize<Project>(user, project.Id, [SystemPermission.ViewProjects], [ProjectPermission.ViewProject], ct), Ct);
+        _principals.Now[harness.UserId] = new ClaimsPrincipalBuilder().WithUserId(harness.UserId).Build();
+
+        await access.RevalidateUsersAsync([harness.UserId], Ct);
+
+        Assert.True(stream.Revoked);
+        Assert.True(stream.Token.IsCancellationRequested);
+    }
+
+    private (ProjectHubAccess Access, HubHarness Harness) Connect(ClaimsPrincipalBuilder principal, string connectionId = HubHarness.ConnectionId)
+    {
+        var user = principal.Build();
+        var harness = new HubHarness(principal.UserId, user, connectionId);
+        var access = new ProjectHubAccess(_connections, _principals, AuthorizationHarness.CreateCasterAuthorizationService(Db, user),
+            _lifetime, Substitute.For<ILogger<ProjectHubAccess>>());
+
+        return (access, harness);
+    }
+
+    private static Task Join(ProjectHubAccess access, HubHarness harness, Guid projectId) =>
+        access.JoinAsync(harness.Context, harness.Groups, projectId.ToString(), new HubSubscription(HubSubscription.Project, projectId),
+            (authorization, user, ct) => authorization.Authorize<Project>(user, projectId, [SystemPermission.ViewProjects], [ProjectPermission.ViewProject], ct));
+
+    /// <summary>Each user's permissions "now": the connection's own until a test takes them away.</summary>
+    private sealed class Principals : IHubPrincipalRefresher
+    {
+        public Dictionary<Guid, ClaimsPrincipal> Now { get; } = [];
+
+        public Task<ClaimsPrincipal> RefreshAsync(HubCallerContext context, bool bypassCache)
+        {
+            var userId = Guid.Parse(context.User.FindFirst("sub").Value);
+            return Task.FromResult(Now.TryGetValue(userId, out var now) ? now : context.User);
+        }
+    }
+}

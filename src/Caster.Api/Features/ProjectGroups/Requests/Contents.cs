@@ -15,6 +15,7 @@ using Caster.Api.Domain.Services.Inventory;
 using Caster.Api.Features.EnvironmentSets;
 using Caster.Api.Features.ProjectGroups.EventHandlers;
 using Caster.Api.Features.Shared;
+using Caster.Api.Hubs;
 using Caster.Api.Infrastructure.Authorization;
 using Caster.Api.Infrastructure.Exceptions;
 using MediatR;
@@ -41,7 +42,7 @@ public class AddProject
         public Guid ProjectId { get; set; }
     }
 
-    public class Handler(CasterContext dbContext, ProjectGroupAccess access, IMemoryCache cache) : BaseHandler<Command, ProjectGroup>
+    public class Handler(CasterContext dbContext, ProjectGroupAccess access, IMemoryCache cache, ProjectHubAccess hubAccess) : BaseHandler<Command, ProjectGroup>
     {
         public override async Task<bool> Authorize(Command request, CancellationToken cancellationToken)
         {
@@ -88,8 +89,9 @@ public class AddProject
             }, cancellationToken);
 
             // After the commit: a member's request inside the transaction would read the old
-            // groups and cache them again.
-            await cache.ClearMembers(dbContext, touched, cancellationToken);
+            // groups and cache them again. The old group's members lose the project.
+            var members = await cache.ClearMembers(dbContext, touched, cancellationToken);
+            await hubAccess.RevalidateUsersAsync(members, cancellationToken);
 
             return view;
         }
@@ -112,7 +114,7 @@ public class RemoveProject
         public Guid ProjectId { get; set; }
     }
 
-    public class Handler(CasterContext dbContext, ProjectGroupAccess access, IMemoryCache cache) : BaseHandler<Command, ProjectGroup>
+    public class Handler(CasterContext dbContext, ProjectGroupAccess access, IMemoryCache cache, ProjectHubAccess hubAccess) : BaseHandler<Command, ProjectGroup>
     {
         public override Task<bool> Authorize(Command request, CancellationToken cancellationToken) =>
             Task.FromResult(access.CanManage(request.ProjectGroupId));
@@ -125,7 +127,8 @@ public class RemoveProject
 
             project.ProjectGroupId = null;
             await dbContext.SaveChangesAsync(cancellationToken);
-            await cache.ClearMembers(dbContext, [request.ProjectGroupId], cancellationToken);
+            var members = await cache.ClearMembers(dbContext, [request.ProjectGroupId], cancellationToken);
+            await hubAccess.RevalidateUsersAsync(members, cancellationToken);
 
             return await dbContext.GetView(request.ProjectGroupId, access, cancellationToken);
         }

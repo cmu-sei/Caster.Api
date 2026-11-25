@@ -57,6 +57,21 @@ Similarly, you can add Groups to certain Projects with Member or Manage Project 
 
 Groups can also optionally be integrated with your Identity Provider. See Identity Provider Integration below.
 
+# Open Pages and Losing Access
+
+The UI receives live updates over SignalR (`/hubs/project`). A connection only receives a project's, workspace's or design's updates, or an admin page's, after joining it, and only reads a run's output stream after starting it, both with the permission the matching API request needs.
+
+Each join or stream is checked with the user's permissions at that moment, not those the connection had when it opened. When a change takes permissions away, Caster checks every connection of the affected users again, with their permissions read fresh, and ends what they may no longer see: the connection leaves the group, an output stream ends with an error, and the client is sent `SubscriptionsRevoked` with what it lost (`[{ "kind": "Project", "id": "..." }]`). The UI then leaves a project page it can no longer open. These changes are re-checked:
+
+* a project membership removed or changed, for its user or every member of its group;
+* a project group membership removed or changed, and a project moved out of a project group;
+* a user removed from a group, or their group role changed, and a group deleted;
+* a user's system role changed, a user deleted, and a system role's permissions changed or the role deleted.
+
+A project role whose permissions are edited is not re-checked: its holders keep their cached permissions until they expire, on connections and requests alike.
+
+Only the API instance that made the change knows its own connections. With several replicas, a connection to another instance keeps its subscriptions until it reconnects, though every join and stream it starts after its cached permissions expire is checked afresh.
+
 # Seed Data
 
 The SeedData section of appsettings.json has been changed to support the new model. You can now use this section to add Roles, Users, and Groups on application startup. See appsettings.json for examples.
