@@ -1245,6 +1245,10 @@ namespace Caster.Api.Data.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("last_synced");
 
+                    b.Property<string>("LockFile")
+                        .HasColumnType("text")
+                        .HasColumnName("lock_file");
+
                     b.Property<string>("Name")
                         .HasColumnType("text")
                         .HasColumnName("name");

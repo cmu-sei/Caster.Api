@@ -82,10 +82,9 @@ public class KubernetesTerraformService : BaseTerraformService
 
             var jobTemplate = GetJobTemplate();
             var securityContext = await GetSecurityContext(jobTemplate);
-            var (volumes, volumeMounts) = GetVolumes();
             var envVars = GetEnvironmentVariables(environment);
 
-            var jobRequest = BuildJobRequest(jobTemplate, jobName, workspace, argumentList, securityContext, volumes, volumeMounts, envVars);
+            var jobRequest = BuildJob(jobTemplate, workspace, argumentList, securityContext, envVars);
 
             try
             {
@@ -657,22 +656,21 @@ public class KubernetesTerraformService : BaseTerraformService
         return securityContext;
     }
 
-    private (V1Volume[] Volumes, V1VolumeMount[] VolumeMounts) GetVolumes()
+    /// <summary>
+    /// The shared volume, mounted as <see cref="KubernetesJobVolumes"/> says: with workspaces
+    /// isolated, only this workspace's folder, the plugin cache and the read-only folders.
+    /// </summary>
+    private (V1Volume[] Volumes, V1VolumeMount[] VolumeMounts) GetVolumes(Workspace workspace)
     {
         var volumes = new List<V1Volume>();
         var volumeMounts = new List<V1VolumeMount>();
 
-        V1VolumeMount volumeMount;
         V1Volume volume;
+        string baseSubPath;
 
         if (_options.KubernetesJobs.UseHostVolume)
         {
-            volumeMount = new V1VolumeMount
-            {
-                Name = _hostVolumeName,
-                MountPath = _options.KubernetesJobs.VolumeMountPath,
-            };
-
+            baseSubPath = null;
             volume = new V1Volume
             {
                 Name = _hostVolumeName,
@@ -685,16 +683,10 @@ public class KubernetesTerraformService : BaseTerraformService
         }
         else
         {
-            volumeMount = new V1VolumeMount
-            {
-                Name = _appName, // can be any string as long as VolumeMount and Volume names match
-                MountPath = _options.KubernetesJobs.VolumeMountPath,
-                SubPath = _options.KubernetesJobs.VolumeMountSubPath,
-            };
-
+            baseSubPath = _options.KubernetesJobs.VolumeMountSubPath;
             volume = new V1Volume
             {
-                Name = _appName,
+                Name = _appName, // can be any string as long as VolumeMount and Volume names match
                 PersistentVolumeClaim = new V1PersistentVolumeClaimVolumeSource
                 {
                     ClaimName = _options.KubernetesJobs.PersistentVolumeClaimName
@@ -703,7 +695,7 @@ public class KubernetesTerraformService : BaseTerraformService
         }
 
         volumes.Add(volume);
-        volumeMounts.Add(volumeMount);
+        volumeMounts.AddRange(KubernetesJobVolumes.Mounts(_options.KubernetesJobs, _options.PluginDirectory, volume.Name, baseSubPath, workspace.Id));
 
         foreach (var configMap in _options.KubernetesJobs.ConfigMaps)
         {
@@ -757,16 +749,20 @@ public class KubernetesTerraformService : BaseTerraformService
         return KubernetesYaml.Deserialize<V1Job>(yaml);
     }
 
-    private V1Job BuildJobRequest(
+    /// <summary>
+    /// The job that runs one command for <paramref name="workspace"/>, built on
+    /// <paramref name="jobTemplate"/> when there is one. Caster's own volume mounts replace the
+    /// template's mounts of the same volume, so a template can't mount every workspace.
+    /// </summary>
+    public V1Job BuildJob(
         V1Job jobTemplate,
-        string jobName,
         Workspace workspace,
         IEnumerable<string> argumentList,
         V1PodSecurityContext securityContext,
-        V1Volume[] volumes,
-        V1VolumeMount[] volumeMounts,
         V1EnvVar[] envVars)
     {
+        var jobName = GetJobName(workspace);
+        var (volumes, volumeMounts) = GetVolumes(workspace);
         var job = jobTemplate ?? new V1Job();
 
         // Ensure structural scaffolding exists
@@ -795,7 +791,7 @@ public class KubernetesTerraformService : BaseTerraformService
         container.Name = jobName;
         container.Image = GetImage(workspace);
         container.Args = argumentList?.ToArray();
-        container.WorkingDir = $"{_options.KubernetesJobs.RootWorkingDirectory}/{workspace.Id}";
+        container.WorkingDir = KubernetesJobVolumes.WorkingDirectory(_options.KubernetesJobs, workspace.Id);
         container.VolumeMounts = container.VolumeMounts.MergeBy(volumeMounts, m => m.Name);
         container.Env = container.Env.MergeBy(envVars, e => e.Name);
 

@@ -77,6 +77,28 @@ public class KubernetesJobOptions
     /// </summary>
     public string RootWorkingDirectory { get; set; }
 
+    /// <summary>
+    /// Mount only the job's own workspace folder of the shared volume, not the whole volume, so
+    /// a project's Terraform can't read or change another workspace's state and plan files. On
+    /// by default. <see cref="RootWorkingDirectory"/> must then be inside <see cref="VolumeMountPath"/>.
+    /// </summary>
+    public bool IsolateWorkspaces { get; set; } = true;
+
+    /// <summary>
+    /// The Terraform plugin cache (<c>plugin_cache_dir</c> or <c>TF_PLUGIN_CACHE_DIR</c>) inside
+    /// <see cref="VolumeMountPath"/>, mounted writable into every job when
+    /// <see cref="IsolateWorkspaces"/> is on. Empty mounts no cache.
+    /// </summary>
+    public string PluginCacheDirectory { get; set; }
+
+    /// <summary>
+    /// Folders inside <see cref="VolumeMountPath"/> that every job mounts read-only when
+    /// <see cref="IsolateWorkspaces"/> is on, such as a <c>filesystem_mirror</c> of providers.
+    /// <see cref="TerraformOptions.PluginDirectory"/> is added when it is inside the volume.
+    /// Read-only, so one project's run can't replace a provider another project's run executes.
+    /// </summary>
+    public string[] ReadOnlyDirectories { get; set; } = [];
+
     public string ImageRegistry { get; set; }
     public string ImageName { get; set; }
     public string[] ImageTags { get; set; }

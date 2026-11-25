@@ -23,15 +23,31 @@ public abstract class BaseTerraformService : ITerraformService
     }
 
     /// <summary>
-    /// Combines Init and Select Workspace
+    /// Combines Init and Select Workspace. Keeps the dependency lock file init wrote on
+    /// <see cref="Workspace.LockFile"/>, for the caller to save: the next run starts from it, so
+    /// providers from the shared plugin cache are checked against its checksums.
     /// </summary>
     public async Task<TerraformResult> InitializeWorkspace(Workspace workspace, Action<string> outputHandler)
     {
         var result = new TerraformResult();
+        var lockFilePath = System.IO.Path.Combine(workspace.GetPath(_options.RootWorkingDirectory), Workspace.LockFileName);
+        var savedLockFileInPlace = workspace.LockFile is not null && ReadLockFile(lockFilePath) == workspace.LockFile;
 
         try
         {
             result = await this.Init(workspace, outputHandler);
+
+            // A provider version constraint changed since the lock file was saved. Terraform
+            // asks for -upgrade, which picks versions afresh as a run without a lock file did.
+            if (result.IsError && savedLockFileInPlace && result.Output?.Contains("-upgrade", StringComparison.Ordinal) == true)
+            {
+                var message = "The saved dependency lock file doesn't match the configuration's provider versions. Running terraform init -upgrade.";
+                outputHandler?.Invoke(message);
+
+                var upgrade = await this.Init(workspace, outputHandler, upgrade: true);
+                upgrade.Output = $"{result.Output}{message}{Environment.NewLine}{upgrade.Output}";
+                result = upgrade;
+            }
         }
         catch (TerraformCommandConflictException ex)
         {
@@ -40,6 +56,11 @@ public abstract class BaseTerraformService : ITerraformService
                 result.Output = ex.Message;
                 result.ExitCode = -1;
             }
+        }
+
+        if (!result.IsError)
+        {
+            workspace.LockFile = ReadLockFile(lockFilePath);
         }
 
         if (_options.SelectWorkspace && !result.IsError && !workspace.IsDefault)
@@ -52,9 +73,17 @@ public abstract class BaseTerraformService : ITerraformService
         return result;
     }
 
-    public async Task<TerraformResult> Init(Workspace workspace, Action<string> outputHandler)
+    public async Task<TerraformResult> Init(Workspace workspace, Action<string> outputHandler) =>
+        await this.Init(workspace, outputHandler, upgrade: false);
+
+    private async Task<TerraformResult> Init(Workspace workspace, Action<string> outputHandler, bool upgrade)
     {
         List<string> args = new List<string> { "init", "-input=false" };
+
+        if (upgrade)
+        {
+            args.Add("-upgrade");
+        }
 
         if (!string.IsNullOrEmpty(_options.PluginDirectory))
         {
@@ -63,6 +92,9 @@ public abstract class BaseTerraformService : ITerraformService
 
         return await this.Run(workspace, args, outputHandler);
     }
+
+    private static string ReadLockFile(string path) =>
+        System.IO.File.Exists(path) ? System.IO.File.ReadAllText(path) : null;
 
     public async Task<TerraformResult> SelectWorkspace(Workspace workspace, Action<string> outputHandler)
     {
