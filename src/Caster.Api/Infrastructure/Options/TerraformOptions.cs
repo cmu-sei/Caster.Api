@@ -41,8 +41,9 @@ public class TerraformOptions
 
     /// <summary>
     /// Read each successful plan's machines and networks for the Topology view.
-    /// Costs one <c>terraform show -json</c> per plan, which in Kubernetes job
-    /// mode is one more pod.
+    /// Costs one <c>terraform show -json</c> per plan. In Kubernetes job mode it
+    /// runs in the plan's own job and writes a file in the workspace folder, so
+    /// the sensitive values it holds never reach the pod's log.
     /// </summary>
     public bool GenerateTopology { get; set; } = true;
 

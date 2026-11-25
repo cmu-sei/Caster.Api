@@ -190,13 +190,14 @@ namespace Caster.Api.Features.Runs.EventHandlers
                     await _db.SaveChangesAsync();
                 }
 
-                // Plan
+                // Plan, and keep its JSON for the host allocation and topology below
+                var writePlanJson = dynamicHost || _options.GenerateTopology;
                 var planResult = await _terraformService.Plan(workspace, run.IsDestroy, run.Targets, run.ReplaceAddresses, _plan.Status == PlanStatus.PostPlanning, OutputHandler, async (string output) =>
                 {
                     _plan.Status = PlanStatus.PostPlanning;
                     _plan.Output = output;
                     await _db.SaveChangesAsync();
-                });
+                }, writePlanJson);
 
                 isError = planResult.IsError;
             }
@@ -211,7 +212,7 @@ namespace Caster.Api.Features.Runs.EventHandlers
 
             if (dynamicHost)
             {
-                var result = showResult = await _terraformService.Show(workspace);
+                var result = showResult = await _terraformService.GetPlanJson(workspace);
                 isError = result.IsError;
 
                 if (!isError)
@@ -270,14 +271,14 @@ namespace Caster.Api.Features.Runs.EventHandlers
 
         /// <summary>
         /// Best effort: a topology that cannot be read is one output line, never
-        /// a failed plan. Reuses the dynamic host step's show output when there
+        /// a failed plan. Reuses the dynamic host step's plan JSON when there
         /// is one.
         /// </summary>
         private async Task ReadTopology(Workspace workspace, TerraformResult showResult)
         {
             try
             {
-                showResult ??= await _terraformService.Show(workspace);
+                showResult ??= await _terraformService.GetPlanJson(workspace);
 
                 if (showResult.IsError)
                 {

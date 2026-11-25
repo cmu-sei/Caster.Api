@@ -466,6 +466,54 @@ namespace Caster.Api.Tests.Unit.Topology
             Assert.Equal(["google_compute_subnetwork.dmz"], NetworksOf(topology, "google_compute_instance.web"));
         }
 
+        private static TopologyOptions WithProperties(string label, params (string Name, string Path)[] properties)
+        {
+            var type = new TopologyMachineType { Nics = "network_interface", Network = "subnetwork", Label = [label, "name"] };
+            foreach (var (name, path) in properties)
+                type.Properties[name] = path;
+
+            return new TopologyOptions { Machines = { ["example_vm"] = type } };
+        }
+
+        private static string SensitiveVm(string after, string afterSensitive) =>
+            $$$$"""
+            {"address":"example_vm.web","mode":"managed","type":"example_vm","name":"web",
+             "change":{"actions":["create"],"after":{{{{after}}}},"after_sensitive":{{{{afterSensitive}}}}}}
+            """;
+
+        [Fact]
+        public void SensitiveValues_AreLeftOutOfPropertiesAndLabels()
+        {
+            var options = WithProperties("admin_password",
+                ("password", "admin_password"), ("token", "secrets.0.token"), ("whole", "settings.key"), ("size", "size"));
+
+            var topology = PlanTopologyParser.Parse(Plan(SensitiveVm(
+                """{"name":"web","admin_password":"hunter2-secret","secrets":[{"token":"tok-secret"}],"settings":{"key":"key-secret"},"size":"small"}""",
+                """{"admin_password":true,"secrets":[{"token":true}],"settings":true}""")), options);
+
+            var vm = topology.Nodes.Single(x => x.Id == "example_vm.web");
+            Assert.Equal("web", vm.Label);
+            Assert.Equal(new Dictionary<string, string> { ["size"] = "small" }, vm.Properties);
+            Assert.DoesNotContain("secret", System.Text.Json.JsonSerializer.Serialize(topology));
+        }
+
+        [Fact]
+        public void SensitiveValues_OfAResourceOnlyInPriorState_AreLeftOut()
+        {
+            var options = WithProperties("name", ("password", "admin_password"));
+            var plan = """
+                {"format_version":"1.2","resource_changes":[],
+                 "prior_state":{"values":{"root_module":{"resources":[
+                   {"address":"example_vm.web","mode":"managed","type":"example_vm","name":"web",
+                    "values":{"name":"web","admin_password":"hunter2-secret"},"sensitive_values":{"admin_password":true}}]}}},
+                 "configuration":{"root_module":{}}}
+                """;
+
+            var vm = PlanTopologyParser.Parse(plan, options).Nodes.Single(x => x.Id == "example_vm.web");
+
+            Assert.Empty(vm.Properties);
+        }
+
         [Fact]
         public void ConfiguredTypes_BindFromTheTerraformSection()
         {

@@ -16,7 +16,7 @@ namespace Caster.Api.Tests.Domain.Services.Terraform;
 
 /// <summary>
 /// The job spec a Kubernetes run gets: only its own workspace folder of the shared volume, even on a job
-/// template that mounts the whole volume.
+/// template that mounts the whole volume, and a plan that writes its JSON through a shell script.
 /// </summary>
 [Trait("Category", "Unit")]
 public class KubernetesJobSpecTests
@@ -51,8 +51,8 @@ public class KubernetesJobSpecTests
             Substitute.For<IKubernetes>(), tags, Substitute.For<ITerraformEnvironmentBuilder>());
     }
 
-    private V1Container Container(KubernetesTerraformService service, V1Job template = null) =>
-        service.BuildJob(template, _workspace, ["plan", "-out=plan"], new V1PodSecurityContext(), [])
+    private V1Container Container(KubernetesTerraformService service, V1Job template = null, string script = null) =>
+        service.BuildJob(template, _workspace, ["plan", "-out=plan"], script, new V1PodSecurityContext(), [])
             .Spec.Template.Spec.Containers.Single();
 
     [Fact]
@@ -111,5 +111,20 @@ public class KubernetesJobSpecTests
 
         Assert.All(container.VolumeMounts, x => Assert.Equal("host-vol", x.Name));
         Assert.Equal($"root/{_workspace.Id}", container.VolumeMounts[0].SubPath);
+    }
+
+    [Fact]
+    public void A_script_runs_through_the_shell_with_the_command_as_its_arguments()
+    {
+        var container = Container(Service(), script: PlanJsonScripts.PlanThenShow);
+
+        Assert.Equal(["/bin/sh", "-c", PlanJsonScripts.PlanThenShow, "terraform"], container.Command);
+        Assert.Equal(["plan", "-out=plan"], container.Args);
+    }
+
+    [Fact]
+    public void Without_a_script_the_images_terraform_entrypoint_runs()
+    {
+        Assert.Null(Container(Service()).Command);
     }
 }

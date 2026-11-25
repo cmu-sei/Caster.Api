@@ -50,7 +50,8 @@ public class KubernetesTerraformService : BaseTerraformService
                                                            Action<string> outputHandler,
                                                            bool resume,
                                                            Func<string, Task> finalizer,
-                                                           bool redirectStandardError)
+                                                           bool redirectStandardError,
+                                                           string shellScript)
     {
         int exitCode = -1;
         StringBuilder outputBuilder = new StringBuilder();
@@ -84,7 +85,7 @@ public class KubernetesTerraformService : BaseTerraformService
             var securityContext = await GetSecurityContext(jobTemplate);
             var envVars = GetEnvironmentVariables(environment);
 
-            var jobRequest = BuildJob(jobTemplate, workspace, argumentList, securityContext, envVars);
+            var jobRequest = BuildJob(jobTemplate, workspace, argumentList, shellScript, securityContext, envVars);
 
             try
             {
@@ -283,6 +284,40 @@ public class KubernetesTerraformService : BaseTerraformService
     }
 
     protected override string GetBasePath(Workspace workspace) => workspace.GetPath(_options.KubernetesJobs.RootWorkingDirectory);
+
+    protected override bool WritesPlanJsonInPlan => true;
+
+    /// <summary>
+    /// Reads the plan's JSON from the workspace folder, where the plan's job wrote it, then deletes
+    /// it. A job's stdout is its pod's log, so the JSON is never printed there. A plan whose job
+    /// didn't write the file (one started by an earlier version) gets one more job that writes it.
+    /// </summary>
+    public override async Task<TerraformResult> GetPlanJson(Workspace workspace)
+    {
+        var path = Path.Combine(workspace.GetPath(_options.RootWorkingDirectory), PlanJsonScripts.FileName);
+
+        if (!System.IO.File.Exists(path))
+        {
+            var show = await Run(workspace, ["show", "-json", "plan"], null, redirectStandardError: false, shellScript: PlanJsonScripts.Show);
+
+            if (show.IsError || !System.IO.File.Exists(path))
+            {
+                return new TerraformResult { ExitCode = show.IsError ? show.ExitCode : -1, Output = string.Empty };
+            }
+        }
+
+        try
+        {
+            var json = await System.IO.File.ReadAllTextAsync(path);
+            var masker = await GetMasker(workspace);
+
+            return new TerraformResult { ExitCode = 0, Output = masker.Apply(json) };
+        }
+        finally
+        {
+            System.IO.File.Delete(path);
+        }
+    }
 
     private async Task<(V1Pod Pod, string FailureReason)> WaitForPodReady(V1Job job)
     {
@@ -758,6 +793,7 @@ public class KubernetesTerraformService : BaseTerraformService
         V1Job jobTemplate,
         Workspace workspace,
         IEnumerable<string> argumentList,
+        string shellScript,
         V1PodSecurityContext securityContext,
         V1EnvVar[] envVars)
     {
@@ -791,6 +827,12 @@ public class KubernetesTerraformService : BaseTerraformService
         container.Name = jobName;
         container.Image = GetImage(workspace);
         container.Args = argumentList?.ToArray();
+
+        // A script runs in place of the image's terraform entrypoint, with the arguments as "$@".
+        // They stay the container's Args, so a reattach still compares the command.
+        if (shellScript is not null)
+            container.Command = ["/bin/sh", "-c", shellScript, "terraform"];
+
         container.WorkingDir = KubernetesJobVolumes.WorkingDirectory(_options.KubernetesJobs, workspace.Id);
         container.VolumeMounts = container.VolumeMounts.MergeBy(volumeMounts, m => m.Name);
         container.Env = container.Env.MergeBy(envVars, e => e.Name);

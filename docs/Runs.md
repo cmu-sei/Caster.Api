@@ -138,6 +138,12 @@ The plugin cache is shared and writable, so Caster keeps each workspace's depend
 
 Process mode can't be isolated this way: Terraform runs as the API's user and can read every workspace's folder.
 
+#### Plan JSON and pod logs
+
+After a plan, Caster reads the plan as JSON (`terraform show -json`) to allocate dynamic hosts and to draw the Topology view (`Terraform__GenerateTopology`). That JSON holds every input variable and sensitive attribute in clear text. In Kubernetes mode the plan's own Job writes it to `plan.json` in the workspace folder, through a `/bin/sh` wrapper around `terraform`, and Caster reads and deletes the file. The JSON never reaches the pod's log, where anyone with `pods/log` access, and any cluster log collector, could read it. A custom `ImageName` must have `/bin/sh`, as `hashicorp/terraform` does.
+
+The Topology view leaves out any label or property value Terraform marks as sensitive.
+
 ---
 
 ### Process (Legacy)

@@ -171,7 +171,7 @@ Environment Sets decide **which project gets which credential**. They do not kee
 * **Process mode gives no isolation between projects.** Terraform runs as the API's user, and can read the API's own environment (every secret, the API's own credentials) and other workspaces' folders. Policy checks on Terraform configuration (planned) reduce the risk but cannot remove it. Use Kubernetes job mode where projects must be kept apart.
 * **Kubernetes job mode** isolates projects' environments, and with `Terraform:KubernetesJobs:IsolateWorkspaces` (the default) each job mounts only its own workspace folder of the shared volume, so it can't read other workspaces' state and saved plan files. See [Workspace isolation](Runs.md#workspace-isolation). Keep the jobs namespace admin-only.
 * **Credentials are provider environment variables.** Terraform variable values end up in state, outputs and saved plan files, which project members with read-only access can read, so a secret can't be a Terraform variable.
-* **Kubernetes job mode currently prints Terraform variable values to pod logs**, because `terraform show -json`, which Caster runs after each plan, prints input variable values on stdout. No secret can be a Terraform variable, so these are plain values.
+* **Kubernetes job mode keeps the plan's JSON out of pod logs.** `terraform show -json` prints every input variable value, so the plan's job writes it to a file in the workspace folder instead. See [Plan JSON and pod logs](Runs.md#plan-json-and-pod-logs).
 * **Aliased providers** that need a second set of credentials can't get them from a set for now, as one environment variable name holds one value and a secret can't be a Terraform variable.
 
 ## Migrating off InheritAll

@@ -228,7 +228,7 @@ public static partial class PlanTopologyParser
                 Id = instance.Address,
                 Kind = TopologyNodeKind.Network,
                 Type = instance.Type,
-                Label = FirstString(instance.Values, type.Label ?? ["name"]) ?? instance.Name,
+                Label = FirstVisibleString(instance, type.Label ?? ["name"]) ?? instance.Name,
                 Module = instance.Module,
                 Action = instance.Action,
             };
@@ -281,14 +281,14 @@ public static partial class PlanTopologyParser
                 Id = instance.Address,
                 Kind = TopologyNodeKind.Machine,
                 Type = instance.Type,
-                Label = FirstString(instance.Values, type.Label ?? ["name"]) ?? instance.Name,
+                Label = FirstVisibleString(instance, type.Label ?? ["name"]) ?? instance.Name,
                 Module = instance.Module,
                 Action = instance.Action,
             };
 
             foreach (var (name, path) in type.Properties ?? [])
             {
-                var value = GetScalar(instance.Values, path);
+                var value = GetVisibleScalar(instance, path);
 
                 if (value != null)
                 {
@@ -876,6 +876,12 @@ public static partial class PlanTopologyParser
         public string Module { get; init; }
         public string Action { get; init; }
         public JsonElement Values { get; init; }
+
+        /// <summary>
+        /// Which of <see cref="Values"/> are sensitive: the same shape, with <c>true</c> where a
+        /// value, or everything under it, is. Undefined when Terraform gave none.
+        /// </summary>
+        public JsonElement Sensitive { get; init; }
     }
 
     /// <summary>
@@ -899,9 +905,11 @@ public static partial class PlanTopologyParser
                 }
 
                 var body = change.GetProperty("change");
-                var values = body.TryGetProperty("after", out var after) && after.ValueKind == JsonValueKind.Object
+                var useAfter = body.TryGetProperty("after", out var after) && after.ValueKind == JsonValueKind.Object;
+                var values = useAfter
                     ? after
                     : body.TryGetProperty("before", out var before) ? before : default;
+                var sensitive = body.TryGetProperty(useAfter ? "after_sensitive" : "before_sensitive", out var marks) ? marks : default;
 
                 var address = GetString(change, "address");
 
@@ -914,6 +922,7 @@ public static partial class PlanTopologyParser
                     Module = GetString(change, "module_address"),
                     Action = ReadAction(body),
                     Values = values,
+                    Sensitive = sensitive,
                 };
             }
         }
@@ -952,6 +961,7 @@ public static partial class PlanTopologyParser
                     Module = moduleAddress,
                     Action = "no-op",
                     Values = resource.TryGetProperty("values", out var values) ? values : default,
+                    Sensitive = resource.TryGetProperty("sensitive_values", out var sensitive) ? sensitive : default,
                 };
             }
         }
@@ -1150,8 +1160,46 @@ public static partial class PlanTopologyParser
             ? value.GetString()
             : null;
 
-    private static string FirstString(JsonElement element, string[] paths) =>
-        paths.Select(x => GetScalar(element, x)).FirstOrDefault(x => !string.IsNullOrEmpty(x));
+    private static string FirstVisibleString(Instance instance, string[] paths) =>
+        paths.Select(x => GetVisibleScalar(instance, x)).FirstOrDefault(x => !string.IsNullOrEmpty(x));
+
+    /// <summary>
+    /// <see cref="GetScalar"/>, except that a value Terraform marks as sensitive is null, so a
+    /// configured label or property path can't copy a password into the topology people view.
+    /// </summary>
+    private static string GetVisibleScalar(Instance instance, string path) =>
+        IsSensitive(instance.Sensitive, path) ? null : GetScalar(instance.Values, path);
+
+    /// <summary>Whether <paramref name="path"/>, or anything holding it, is marked <c>true</c> in <paramref name="sensitive"/>.</summary>
+    private static bool IsSensitive(JsonElement sensitive, string path)
+    {
+        var current = sensitive;
+
+        foreach (var part in path.Split('.'))
+        {
+            if (current.ValueKind == JsonValueKind.True)
+            {
+                return true;
+            }
+
+            if (current.ValueKind == JsonValueKind.Object && current.TryGetProperty(part, out var child))
+            {
+                current = child;
+            }
+            else if (current.ValueKind == JsonValueKind.Array &&
+                int.TryParse(part, NumberStyles.None, CultureInfo.InvariantCulture, out var i) &&
+                i < current.GetArrayLength())
+            {
+                current = current[i];
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        return current.ValueKind == JsonValueKind.True;
+    }
 
     /// <summary>Follows a dotted path such as <c>cpu.0.cores</c> and returns a string or number as text.</summary>
     private static string GetScalar(JsonElement element, string path)

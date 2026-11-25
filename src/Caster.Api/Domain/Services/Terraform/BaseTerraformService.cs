@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Caster.Api.Domain.Models;
+using Caster.Api.Domain.Services.EnvironmentSets;
 using Caster.Api.Infrastructure.Exceptions;
 using Caster.Api.Infrastructure.Options;
 
@@ -102,7 +103,7 @@ public abstract class BaseTerraformService : ITerraformService
         return await this.Run(workspace, args, outputHandler);
     }
 
-    public async Task<TerraformResult> Plan(Workspace workspace, bool destroy, string[] targets, string[] replaceAddresses, bool resume, Action<string> outputHandler, Func<string, Task> finalizer)
+    public async Task<TerraformResult> Plan(Workspace workspace, bool destroy, string[] targets, string[] replaceAddresses, bool resume, Action<string> outputHandler, Func<string, Task> finalizer, bool writePlanJson = false)
     {
         List<string> args = new List<string> { "plan", "-input=false", "-out=plan" };
 
@@ -126,7 +127,9 @@ public abstract class BaseTerraformService : ITerraformService
             args.Add($"-replace={address}");
         }
 
-        return await this.Run(workspace, args, outputHandler, resume, finalizer);
+        var script = writePlanJson && WritesPlanJsonInPlan ? PlanJsonScripts.PlanThenShow : null;
+
+        return await this.Run(workspace, args, outputHandler, resume, finalizer, shellScript: script);
     }
 
     public async Task<TerraformResult> Apply(Workspace workspace, bool resume, Action<string> outputHandler, Func<string, Task> finalizer)
@@ -143,11 +146,26 @@ public abstract class BaseTerraformService : ITerraformService
         return await this.Run(workspace, args, outputHandler, resume, finalizer);
     }
 
-    public async Task<TerraformResult> Show(Workspace workspace)
+    /// <summary>
+    /// <c>terraform show -json</c> of the workspace's saved plan. It holds every input variable
+    /// and sensitive attribute in clear text, so it must never reach a log: a process reads it
+    /// from stdout into memory.
+    /// </summary>
+    public virtual async Task<TerraformResult> GetPlanJson(Workspace workspace)
     {
         List<string> args = new List<string> { "show", "-json", "plan" };
         return await this.Run(workspace, args, null, redirectStandardError: false);
     }
+
+    /// <summary>
+    /// Whether <see cref="Plan"/> with <c>writePlanJson</c> writes <see cref="PlanJsonScripts.FileName"/>
+    /// into the workspace folder for <see cref="GetPlanJson"/> to read.
+    /// </summary>
+    protected virtual bool WritesPlanJsonInPlan => false;
+
+    /// <summary>The secret values of the workspace's Environment Sets, for masking text that didn't come through <see cref="Run"/>.</summary>
+    protected async Task<OutputMasker> GetMasker(Workspace workspace) =>
+        (await _environmentBuilder.BuildAsync(workspace, BaselineEnvironmentVariables, false)).Masker;
 
     public async Task<TerraformResult> Taint(Workspace workspace, string address)
     {
@@ -232,7 +250,8 @@ public abstract class BaseTerraformService : ITerraformService
     /// </summary>
     protected async Task<TerraformResult> Run(Workspace workspace, IEnumerable<string> argumentList,
                                               Action<string> outputHandler, bool resume = false,
-                                              Func<string, Task> finalizer = null, bool redirectStandardError = true)
+                                              Func<string, Task> finalizer = null, bool redirectStandardError = true,
+                                              string shellScript = null)
     {
         var arguments = argumentList?.ToArray();
         var command = arguments?.FirstOrDefault();
@@ -260,7 +279,7 @@ public abstract class BaseTerraformService : ITerraformService
             outputHandler?.Invoke(sourcesLine);
         }
 
-        var result = await RunCore(workspace, arguments, environment, maskedOutputHandler, resume, maskedFinalizer, redirectStandardError);
+        var result = await RunCore(workspace, arguments, environment, maskedOutputHandler, resume, maskedFinalizer, redirectStandardError, shellScript);
 
         if (result is not null)
         {
@@ -320,8 +339,35 @@ public abstract class BaseTerraformService : ITerraformService
     /// Runs one Terraform command with <paramref name="environment"/>. Must not start a new
     /// process or job when <see cref="TerraformEnvironment.IsValid"/> is false
     /// (return <see cref="EnvironmentFailure"/>); reattaching to one already running is fine.
+    /// A <paramref name="shellScript"/>, when given, runs through <c>/bin/sh</c> in place of
+    /// <c>terraform</c>, with the arguments as <c>"$@"</c>; only a Kubernetes job is given one.
     /// </summary>
     protected abstract Task<TerraformResult> RunCore(Workspace workspace, IEnumerable<string> argumentList,
                                                      TerraformEnvironment environment, Action<string> outputHandler,
-                                                     bool resume, Func<string, Task> finalizer, bool redirectStandardError);
+                                                     bool resume, Func<string, Task> finalizer, bool redirectStandardError,
+                                                     string shellScript);
+}
+
+/// <summary>
+/// Shell scripts that write <c>terraform show -json</c> of the saved plan to a file in the
+/// workspace folder, never to stdout: in a Kubernetes job, stdout is the pod's log, which anyone
+/// with pods/log access and any cluster log collector can read.
+/// </summary>
+public static class PlanJsonScripts
+{
+    public const string FileName = "plan.json";
+
+    /// <summary>
+    /// Runs the plan, then, if it succeeded, writes its JSON. The plan's exit code is the job's: a
+    /// failed show only leaves no file. Its errors go to /dev/null, as they are not the plan's output.
+    /// </summary>
+    public const string PlanThenShow =
+        "rm -f plan.json plan.json.tmp\n" +
+        "terraform \"$@\" || exit $?\n" +
+        "if terraform show -json plan > plan.json.tmp 2> /dev/null; then mv plan.json.tmp plan.json; else rm -f plan.json.tmp; fi\n";
+
+    /// <summary>Runs <c>terraform show -json plan</c>, given as the arguments, into the file.</summary>
+    public const string Show =
+        "rm -f plan.json plan.json.tmp\n" +
+        "if terraform \"$@\" > plan.json.tmp; then mv plan.json.tmp plan.json; else code=$?; rm -f plan.json.tmp; exit $code; fi\n";
 }
