@@ -166,6 +166,20 @@ public static class AiTerraformDraftBuilder
             + "blocks (for example provider \"proxmox\" {}) and declare no variables for them; they are not credentials to ask for.\n";
     }
 
+    // Player's console needs the guest agents for IP addresses, clean shutdown, file transfer and the clipboard, so a
+    // VM built here should have them wherever the template and provider allow it
+    public const string GuestAgentGuidance =
+@"Guest agents and console support (set these up by default, whenever it is possible):
+- Every VM a person may open in a console should run its hypervisor's guest agent: open-vm-tools (VMware Tools) on vSphere,
+  qemu-guest-agent on Proxmox. Without it the console cannot show IP addresses, shut the guest down cleanly or transfer files.
+- Proxmox: enable the agent on the VM (agent { enabled = true }). For copy and paste, set the VNC clipboard: use the catalog
+  module's enable_vnc_clipboard variable when it has one, otherwise a vga block with clipboard = ""vnc"", and install spice-vdagent
+  (Linux) or the SPICE guest tools (Windows) in the guest. Say in notes that Proxmox cannot live-migrate a VM with the VNC clipboard on.
+- Install a missing agent only by a means the template supports, such as cloud-init user data on a cloud-init Linux template
+  (packages qemu-guest-agent, spice-vdagent or open-vm-tools, then enable the service). Do not invent SSH logins, passwords or
+  provisioners for it. When the template cannot take it (no cloud-init, Windows, unknown), do not guess: say in notes that the
+  agent has to be built into the template.";
+
     public static string BuildSystemPrompt(IReadOnlyList<AiCatalogModule> catalog, string inventory = null, IReadOnlyList<string> providerVariables = null)
     {
         var sb = new StringBuilder();
@@ -193,6 +207,8 @@ public static class AiTerraformDraftBuilder
         sb.AppendLine("  notes only what the designer must do or check before applying.");
         sb.AppendLine();
         sb.AppendLine(AiTopology.Guidance);
+        sb.AppendLine();
+        sb.AppendLine(GuestAgentGuidance);
         if (ProviderEnvironmentSection(providerVariables) is { Length: > 0 } providerSection)
         {
             sb.AppendLine();

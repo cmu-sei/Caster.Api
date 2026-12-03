@@ -386,6 +386,20 @@ public class AiTerraformDraftBuilderTests
     }
 
     [Fact]
+    public void BuildSystemPrompt_asks_for_guest_agents_and_the_vnc_clipboard()
+    {
+        var prompt = AiTerraformDraftBuilder.BuildSystemPrompt([], null, []);
+
+        Assert.Contains("open-vm-tools", prompt);
+        Assert.Contains("qemu-guest-agent", prompt);
+        Assert.Contains("spice-vdagent", prompt);
+        Assert.Contains("agent { enabled = true }", prompt);
+        Assert.Contains("enable_vnc_clipboard", prompt);
+        Assert.Contains("clipboard = \"vnc\"", prompt);
+        Assert.Contains("cannot live-migrate", prompt);
+    }
+
+    [Fact]
     public void BuildSystemPrompt_names_the_provider_variables_the_runs_set()
     {
         var prompt = AiTerraformDraftBuilder.BuildSystemPrompt([], null, ["PROXMOX_VE_API_TOKEN", "PROXMOX_VE_ENDPOINT"]);
