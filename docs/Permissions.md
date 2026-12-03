@@ -16,6 +16,8 @@ Access to features of Caster are governed by sets of Permissions. Permissions ca
 - ViewInfrastructure - Allows viewing the infrastructure inventory of every configured connection (VM templates, content library items, ISOs, networks, datastores and hosts), and which projects each is assigned to. A project's members see the inventory of the connections assigned to their project with ViewProject.
 - ManageProjectGroups - Allows creating, editing and deleting [project groups](ProjectGroups.md) and managing every group's memberships and projects. A holder can make themselves a manager of any group, so grant it carefully.
 - ManageInfrastructure - Allows assigning inventory connections to projects, and, with ManageEnvironmentSets, creating Environment Set entries that read a connection's settings. Implies ViewInfrastructure.
+- UseAi - Allows using the [AI features](Ai.md): drafting Designs and Terraform and Ask AI. It is needed on top of the project permission each request already requires, because AI costs money and sends a Directory's files to an outside model. The seeded Content Developer role and any role that can create, edit or manage projects get it when the migration runs, so nothing changes until an administrator removes it.
+- ViewAiCosts - Allows seeing the estimated dollar costs in a project's AI usage. Without it the usage shows calls and tokens only. It is budget information, so only the Administrator role has it until an administrator grants it.
 
 The Administration area now can be accessed by any User with View or Manage Permission to an Administration function (e.g. ViewVLANs, ManageWorkspaces, etc), but only the areas they have Permissions for will be accessible in the sidebar menu.
 

@@ -37,7 +37,8 @@ public class GetAiDraftOptions
     public class Handler(ICasterAuthorizationService authorizationService, AiOptions aiOptions, TerraformOptions terraformOptions) : BaseHandler<Query, AiDesignDraftOptions>
     {
         public override async Task<bool> Authorize(Query request, CancellationToken cancellationToken) =>
-            await authorizationService.Authorize<Directory>(request.DirectoryId, [SystemPermission.EditProjects], [ProjectPermission.EditProject], cancellationToken);
+            await authorizationService.Authorize<Directory>(request.DirectoryId, [SystemPermission.EditProjects], [ProjectPermission.EditProject], cancellationToken)
+            && await authorizationService.Authorize([SystemPermission.UseAi], cancellationToken);
 
         public override Task<AiDesignDraftOptions> HandleRequest(Query request, CancellationToken cancellationToken) =>
             Task.FromResult(new AiDesignDraftOptions

@@ -27,7 +27,7 @@ public class AiTerraformDraftRequestTests(DatabaseFixture fixture, CasterAppFact
     public async Task Draft_is_a_conflict_while_AI_is_not_enabled()
     {
         var (project, directory) = await SeedDirectory();
-        var actor = await Actor().OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
+        var actor = await Actor().WithSystemPermissions(SystemPermission.UseAi).OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
 
         var response = await Client(actor).PostAsJsonAsync($"api/directories/{directory.Id}/files/ai-draft", new { prompt = "add a vm" }, Ct);
 
@@ -49,7 +49,7 @@ public class AiTerraformDraftRequestTests(DatabaseFixture fixture, CasterAppFact
     public async Task Draft_from_a_brief_is_a_conflict_while_AI_is_not_enabled()
     {
         var (project, directory) = await SeedDirectory();
-        var actor = await Actor().OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
+        var actor = await Actor().WithSystemPermissions(SystemPermission.UseAi).OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
 
         var response = await DraftFromBrief(actor, directory, new { title = "Water utility", segments = new[] { new { name = "scada", role = "Ot" } } });
 
@@ -71,7 +71,7 @@ public class AiTerraformDraftRequestTests(DatabaseFixture fixture, CasterAppFact
     public async Task Draft_from_a_brief_refuses_a_brief_without_a_title()
     {
         var (project, directory) = await SeedDirectory();
-        var actor = await Actor().OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
+        var actor = await Actor().WithSystemPermissions(SystemPermission.UseAi).OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
 
         var response = await DraftFromBrief(actor, directory, new { summary = "no title" });
 
@@ -82,7 +82,7 @@ public class AiTerraformDraftRequestTests(DatabaseFixture fixture, CasterAppFact
     public async Task Draft_from_a_brief_refuses_a_segment_whose_cidr_is_not_a_network()
     {
         var (project, directory) = await SeedDirectory();
-        var actor = await Actor().OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
+        var actor = await Actor().WithSystemPermissions(SystemPermission.UseAi).OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
 
         var response = await DraftFromBrief(actor, directory, new { title = "t", segments = new[] { new { name = "lan", cidr = "10.0.0.300/24" } } });
 
@@ -93,7 +93,7 @@ public class AiTerraformDraftRequestTests(DatabaseFixture fixture, CasterAppFact
     public async Task Draft_refuses_an_unknown_hypervisor()
     {
         var (project, directory) = await SeedDirectory();
-        var actor = await Actor().OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
+        var actor = await Actor().WithSystemPermissions(SystemPermission.UseAi).OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
 
         var response = await Client(actor).PostAsJsonAsync($"api/directories/{directory.Id}/files/ai-draft", new { prompt = "add a vm", hypervisors = new[] { "Hyper-V" } }, Ct);
 
@@ -104,7 +104,7 @@ public class AiTerraformDraftRequestTests(DatabaseFixture fixture, CasterAppFact
     public async Task Apply_creates_a_new_file_with_a_version()
     {
         var (project, directory) = await SeedDirectory();
-        var actor = await Actor().OnProject(project, [ProjectPermission.EditProject]).SeedAsync();
+        var actor = await Actor().WithSystemPermissions(SystemPermission.UseAi).OnProject(project, [ProjectPermission.EditProject]).SeedAsync();
 
         var response = await Apply(actor, directory, new { name = "network.tf", content = "resource \"a\" \"b\" {}" });
 
@@ -120,7 +120,7 @@ public class AiTerraformDraftRequestTests(DatabaseFixture fixture, CasterAppFact
     {
         var (project, directory) = await SeedDirectory();
         var file = await SeedFile(directory, "main.tf", "# old");
-        var actor = await Actor().OnProject(project, [ProjectPermission.EditProject]).SeedAsync();
+        var actor = await Actor().WithSystemPermissions(SystemPermission.UseAi).OnProject(project, [ProjectPermission.EditProject]).SeedAsync();
 
         await AssertStatus(HttpStatusCode.OK, await Apply(actor, directory, Replace(file, "# new")));
 
@@ -134,7 +134,7 @@ public class AiTerraformDraftRequestTests(DatabaseFixture fixture, CasterAppFact
     public async Task Apply_keeps_the_callers_own_lock()
     {
         var (project, directory) = await SeedDirectory();
-        var actor = await Actor().OnProject(project, [ProjectPermission.EditProject]).SeedAsync();
+        var actor = await Actor().WithSystemPermissions(SystemPermission.UseAi).OnProject(project, [ProjectPermission.EditProject]).SeedAsync();
         var file = await SeedFile(directory, "main.tf", "# old", lockedBy: actor);
 
         await AssertStatus(HttpStatusCode.OK, await Apply(actor, directory, Replace(file, "# new")));
@@ -147,7 +147,7 @@ public class AiTerraformDraftRequestTests(DatabaseFixture fixture, CasterAppFact
     {
         var (project, directory) = await SeedDirectory();
         var file = await SeedFile(directory, "main.tf", "# changed by someone");
-        var actor = await Actor().OnProject(project, [ProjectPermission.EditProject]).SeedAsync();
+        var actor = await Actor().WithSystemPermissions(SystemPermission.UseAi).OnProject(project, [ProjectPermission.EditProject]).SeedAsync();
 
         var response = await Apply(actor, directory,
             new { name = "new.tf", content = "# new" },
@@ -162,9 +162,9 @@ public class AiTerraformDraftRequestTests(DatabaseFixture fixture, CasterAppFact
     public async Task Apply_saves_nothing_while_another_user_holds_a_replaced_file()
     {
         var (project, directory) = await SeedDirectory();
-        var holder = await Actor().OnProject(project, [ProjectPermission.EditProject]).SeedAsync();
+        var holder = await Actor().WithSystemPermissions(SystemPermission.UseAi).OnProject(project, [ProjectPermission.EditProject]).SeedAsync();
         var file = await SeedFile(directory, "main.tf", "# old", lockedBy: holder);
-        var actor = await Actor().OnProject(project, [ProjectPermission.EditProject]).SeedAsync();
+        var actor = await Actor().WithSystemPermissions(SystemPermission.UseAi).OnProject(project, [ProjectPermission.EditProject]).SeedAsync();
 
         var response = await Apply(actor, directory, Replace(file, "# new"));
 
@@ -177,7 +177,7 @@ public class AiTerraformDraftRequestTests(DatabaseFixture fixture, CasterAppFact
     {
         var (project, directory) = await SeedDirectory();
         await SeedFile(directory, "network.tf", "# added meanwhile");
-        var actor = await Actor().OnProject(project, [ProjectPermission.EditProject]).SeedAsync();
+        var actor = await Actor().WithSystemPermissions(SystemPermission.UseAi).OnProject(project, [ProjectPermission.EditProject]).SeedAsync();
 
         var response = await Apply(actor, directory, new { name = "network.tf", content = "# drafted" });
 
@@ -191,7 +191,7 @@ public class AiTerraformDraftRequestTests(DatabaseFixture fixture, CasterAppFact
         var other = TestData.Directory(project, "other");
         await Seed(other);
         var file = await SeedFile(other, "main.tf", "# other");
-        var actor = await Actor().OnProject(project, [ProjectPermission.EditProject]).SeedAsync();
+        var actor = await Actor().WithSystemPermissions(SystemPermission.UseAi).OnProject(project, [ProjectPermission.EditProject]).SeedAsync();
 
         var response = await Apply(actor, directory, Replace(file, "# moved"));
 
@@ -215,7 +215,7 @@ public class AiTerraformDraftRequestTests(DatabaseFixture fixture, CasterAppFact
     public async Task Apply_refuses_two_files_of_one_name()
     {
         var (project, directory) = await SeedDirectory();
-        var actor = await Actor().OnProject(project, [ProjectPermission.EditProject]).SeedAsync();
+        var actor = await Actor().WithSystemPermissions(SystemPermission.UseAi).OnProject(project, [ProjectPermission.EditProject]).SeedAsync();
 
         var response = await Apply(actor, directory, new { name = "a.tf", content = "# 1" }, new { name = "a.tf", content = "# 2" });
 
