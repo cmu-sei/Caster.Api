@@ -40,7 +40,7 @@ public class AiTerraformDraftCatalogTests(DatabaseFixture fixture, AiAppFactory 
             Seed("proxmox-net", "bpg/proxmox"),
             Seed("vsphere-net", "hashicorp/vsphere"),
             Seed("generic-label"));
-        var actor = await Actor().OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
+        var actor = await Actor().WithSystemPermissions(SystemPermission.UseAi).OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
         Ai.Model.Answers(directory.Id, Answer);
 
         var response = await Client(actor).PostAsJsonAsync($"api/directories/{directory.Id}/files/ai-draft", new { prompt = "add a network" }, Ct);
@@ -78,7 +78,7 @@ public class AiTerraformDraftCatalogTests(DatabaseFixture fixture, AiAppFactory 
         var project = TestData.Project();
         var directory = TestData.Directory(project, "lab");
         await Seed(project, directory, TestData.File(directory, "main.tf", "# secret layout\n"));
-        var actor = await Actor().OnProject(project, [ProjectPermission.EditProject]).SeedAsync();
+        var actor = await Actor().WithSystemPermissions(SystemPermission.UseAi).OnProject(project, [ProjectPermission.EditProject]).SeedAsync();
         Ai.Model.Answers(directory.Id, Answer);
 
         var response = await Client(actor).PostAsync($"api/directories/{directory.Id}/{route}", new System.Net.Http.StringContent(body, System.Text.Encoding.UTF8, "application/json"), Ct);

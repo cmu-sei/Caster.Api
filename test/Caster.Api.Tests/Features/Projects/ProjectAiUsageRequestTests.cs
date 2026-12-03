@@ -38,7 +38,7 @@ public class ProjectAiUsageRequestTests(DatabaseFixture fixture, CasterAppFactor
             Usage(project, AiTasks.Terraform, "test-model", 1000, 1000, stopReason: "refusal"),
             Usage(project, AiTasks.Design, "test-model", 2000, 3000, cacheRead: 10000, cacheWrite: 1000),
             Usage(other, AiTasks.Design, "test-model", 99999, 99999));
-        var actor = await Actor().OnProject(project, [ProjectPermission.ViewProject]).SeedAsync();
+        var actor = await Actor().WithSystemPermissions(SystemPermission.ViewAiCosts).OnProject(project, [ProjectPermission.ViewProject]).SeedAsync();
 
         var usage = await ReadAsync<ProjectAiUsage>(await Client(actor).GetAsync($"api/projects/{project.Id}/ai-usage", Ct));
 

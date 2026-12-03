@@ -37,7 +37,7 @@ public class AiAssistRequestTests(DatabaseFixture fixture, AiAppFactory factory)
     public async Task Ask_returns_labelled_changes_and_saves_nothing()
     {
         var (project, _, directory, main, workspace) = await SeedDirectory();
-        var actor = await Actor().OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
+        var actor = await Actor().WithSystemPermissions(SystemPermission.UseAi).OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
         Ai.Model.Answers(directory.Id, """
             {"reply":"Adding a network and moving dev to 1.5.7.","cause":"none","changes":[
               {"op":"file.edit","file":"main.tf","content":"# new main\n"},
@@ -83,7 +83,7 @@ public class AiAssistRequestTests(DatabaseFixture fixture, AiAppFactory factory)
             TestData.Plan(failedRun, PlanStatus.Failed, "\u001b[31mError: Reserved argument name in module block\u001b[0m\n  on main.tf line 3, in module \"web\":"),
             TestData.Plan(appliedRun, PlanStatus.Planned, "Plan: 3 to add"),
             TestData.Apply(appliedRun, ApplyStatus.Applied, "Apply complete! Resources: 3 added"));
-        var actor = await Actor().OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
+        var actor = await Actor().WithSystemPermissions(SystemPermission.UseAi).OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
         Ai.Model.Answers(directory.Id, """
             {"reply":"The code is fine: count in a module block needs Terraform 0.13 or later, and dev runs 0.12.29.","cause":"environment",
              "changes":[{"op":"workspace.version","workspace":"dev","version":"1.5.7"}]}
@@ -120,7 +120,7 @@ public class AiAssistRequestTests(DatabaseFixture fixture, AiAppFactory factory)
             TestData.Plan(failedApply, PlanStatus.Planned, "Plan: 3 to add"),
             TestData.Apply(failedApply, ApplyStatus.Failed, "Error: insufficient capacity on the datastore"),
             TestData.Plan(laterPlan, PlanStatus.Planned, "Plan: 3 to add"));
-        var actor = await Actor().OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
+        var actor = await Actor().WithSystemPermissions(SystemPermission.UseAi).OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
 
         await Ask(actor, directory, "fix the errors from the last apply", """{"reply":"r","cause":"environment","changes":[]}""");
 
@@ -142,7 +142,7 @@ public class AiAssistRequestTests(DatabaseFixture fixture, AiAppFactory factory)
             TestData.Plan(applied, PlanStatus.Planned, "Plan: 1 to add"),
             TestData.Apply(applied, ApplyStatus.Applied, "Apply complete!"),
             TestData.Plan(latest, PlanStatus.Planned, "No changes."));
-        var actor = await Actor().OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
+        var actor = await Actor().WithSystemPermissions(SystemPermission.UseAi).OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
 
         await Ask(actor, directory, "any problems", """{"reply":"r","cause":"none","changes":[]}""");
 
@@ -162,7 +162,7 @@ public class AiAssistRequestTests(DatabaseFixture fixture, AiAppFactory factory)
             TestData.Plan(interrupted, PlanStatus.Planned, "Plan: 3 to add"),
             TestData.Apply(interrupted, ApplyStatus.Applying, "aws_instance.web: Creating..."),
             TestData.Plan(later, PlanStatus.Planned, "Plan: 3 to add"));
-        var actor = await Actor().OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
+        var actor = await Actor().WithSystemPermissions(SystemPermission.UseAi).OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
 
         await Ask(actor, directory, "what happened to the last apply", """{"reply":"r","cause":"none","changes":[]}""");
 
@@ -181,7 +181,7 @@ public class AiAssistRequestTests(DatabaseFixture fixture, AiAppFactory factory)
         await Seed(failed, later,
             TestData.Plan(failed, PlanStatus.Failed, "Error: Unsupported argument"),
             TestData.Plan(later, PlanStatus.Planned, "Plan: 3 to add"));
-        var actor = await Actor().OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
+        var actor = await Actor().WithSystemPermissions(SystemPermission.UseAi).OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
 
         await Ask(actor, directory, "why add 3 VMs", """{"reply":"r","cause":"none","changes":[]}""");
 
@@ -198,7 +198,7 @@ public class AiAssistRequestTests(DatabaseFixture fixture, AiAppFactory factory)
         var failed = RunAt(workspace, RunStatus.Failed, hoursAgo: 1);
         await Seed(failed, TestData.Plan(failed, PlanStatus.Failed,
             "Error: Invalid value\n\n  on main.tf line 2:\n   2:   admin_password = \"LiveCredential123\"\n\nThe argument is not allowed here."));
-        var actor = await Actor().OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
+        var actor = await Actor().WithSystemPermissions(SystemPermission.UseAi).OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
 
         await Ask(actor, directory, "fix the error", """{"reply":"r","cause":"code","changes":[]}""");
 
@@ -212,7 +212,7 @@ public class AiAssistRequestTests(DatabaseFixture fixture, AiAppFactory factory)
     public async Task Ask_is_forbidden_for_a_viewer_without_a_model_call()
     {
         var (project, _, directory, _, _) = await SeedDirectory();
-        var actor = await Actor().OnProject(project, [ProjectPermission.ViewProject]).SeedAsync();
+        var actor = await Actor().WithSystemPermissions(SystemPermission.UseAi).OnProject(project, [ProjectPermission.ViewProject]).SeedAsync();
         Ai.Model.Answers(directory.Id, """{"reply":"never asked","cause":"none","changes":[]}""");
 
         var response = await Client(actor).PostAsJsonAsync($"api/directories/{directory.Id}/ai-assist", new { prompt = "add a vm" }, Ct);
@@ -226,7 +226,7 @@ public class AiAssistRequestTests(DatabaseFixture fixture, AiAppFactory factory)
     public async Task Ask_is_forbidden_for_an_editor_who_cannot_view_the_project_without_a_model_call()
     {
         var (project, _, directory, _, _) = await SeedDirectory();
-        var actor = await Actor().OnProject(project, [ProjectPermission.EditProject]).SeedAsync();
+        var actor = await Actor().WithSystemPermissions(SystemPermission.UseAi).OnProject(project, [ProjectPermission.EditProject]).SeedAsync();
         Ai.Model.Answers(directory.Id, """{"reply":"never asked","cause":"none","changes":[]}""");
 
         var response = await Client(actor).PostAsJsonAsync($"api/directories/{directory.Id}/ai-assist", new { prompt = "show me the files" }, Ct);
@@ -241,7 +241,7 @@ public class AiAssistRequestTests(DatabaseFixture fixture, AiAppFactory factory)
     {
         var (project, _, directory, _, _) = await SeedDirectory();
         await Seed(TestData.File(directory, "creds.tf", "admin_password = \"Pr0d-Secret!\"\n"));
-        var actor = await Actor().OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
+        var actor = await Actor().WithSystemPermissions(SystemPermission.UseAi).OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
 
         var proposal = await Ask(actor, directory, "make creds.tf set a different value", """
             {"reply":"r","cause":"none","changes":[
@@ -267,7 +267,7 @@ public class AiAssistRequestTests(DatabaseFixture fixture, AiAppFactory factory)
         var filler = string.Concat(Enumerable.Repeat("# filler line\n", 141));
         var big = filler + "admin_password = \"Pr0d-Secret-Value\"\n" + new string('#', AiAssistState.MaxFileCharacters + 5_000) + "\n";
         await Seed(TestData.File(directory, "big-creds.tf", big));
-        var actor = await Actor().OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
+        var actor = await Actor().WithSystemPermissions(SystemPermission.UseAi).OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
 
         await Ask(actor, directory, "what is in here", """{"reply":"r","cause":"none","changes":[]}""");
 
@@ -282,7 +282,7 @@ public class AiAssistRequestTests(DatabaseFixture fixture, AiAppFactory factory)
     {
         var (project, _, directory, _, _) = await SeedDirectory();
         await Seed(TestData.File(directory, "creds.tf", "admin_password = \"Pr0d-Secret!\"\n"));
-        var actor = await Actor().OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
+        var actor = await Actor().WithSystemPermissions(SystemPermission.UseAi).OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
 
         var proposal = await Ask(actor, directory, "change creds.tf", """
             {"reply":"r","cause":"none","changes":[
@@ -301,7 +301,7 @@ public class AiAssistRequestTests(DatabaseFixture fixture, AiAppFactory factory)
         var other = TestData.Directory(project, "other");
         var elsewhere = TestData.Workspace(other, "elsewhere");
         await Seed(other, elsewhere);
-        var actor = await Actor().OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
+        var actor = await Actor().WithSystemPermissions(SystemPermission.UseAi).OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
 
         var response = await Client(actor).PostAsJsonAsync($"api/directories/{directory.Id}/ai-assist", new { prompt = "x", workspaceId = elsewhere.Id }, Ct);
 
@@ -315,7 +315,7 @@ public class AiAssistRequestTests(DatabaseFixture fixture, AiAppFactory factory)
     public async Task Apply_makes_each_change_through_the_file_and_workspace_requests()
     {
         var (project, _, directory, main, workspace) = await SeedDirectory();
-        var actor = await Actor().OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
+        var actor = await Actor().WithSystemPermissions(SystemPermission.UseAi).OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
         var proposal = await Propose(actor, directory, Everything);
 
         var applied = await ApplyChanges(actor, directory, proposal.Changes.ToArray());
@@ -336,7 +336,7 @@ public class AiAssistRequestTests(DatabaseFixture fixture, AiAppFactory factory)
     public async Task Apply_keeps_the_callers_own_lock()
     {
         var (project, _, directory, main, _) = await SeedDirectory();
-        var actor = await Actor().OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
+        var actor = await Actor().WithSystemPermissions(SystemPermission.UseAi).OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
         await Lock(main, actor);
         var proposal = await Propose(actor, directory, Everything);
 
@@ -352,7 +352,7 @@ public class AiAssistRequestTests(DatabaseFixture fixture, AiAppFactory factory)
     public async Task Apply_reports_a_file_changed_since_the_proposal_and_does_not_replace_it()
     {
         var (project, _, directory, main, _) = await SeedDirectory();
-        var actor = await Actor().OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
+        var actor = await Actor().WithSystemPermissions(SystemPermission.UseAi).OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
         var proposal = await Propose(actor, directory, Everything);
         await using (var db = NewContext())
         {
@@ -375,8 +375,8 @@ public class AiAssistRequestTests(DatabaseFixture fixture, AiAppFactory factory)
     public async Task Apply_reports_a_file_another_user_holds()
     {
         var (project, _, directory, main, _) = await SeedDirectory();
-        var actor = await Actor().OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
-        var holder = await Actor().OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
+        var actor = await Actor().WithSystemPermissions(SystemPermission.UseAi).OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
+        var holder = await Actor().WithSystemPermissions(SystemPermission.UseAi).OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
         var proposal = await Propose(actor, directory, Everything);
         await Lock(main, holder);
 
@@ -413,7 +413,7 @@ public class AiAssistRequestTests(DatabaseFixture fixture, AiAppFactory factory)
     public async Task Apply_replaces_a_workspace_file_the_planner_kept()
     {
         var (project, directory, workspace, values, _) = await SeedWorkspaceFiles();
-        var actor = await Actor().OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
+        var actor = await Actor().WithSystemPermissions(SystemPermission.UseAi).OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
         var proposal = await ProposeOne(actor, directory, EditValues);
 
         var applied = await ApplyChanges(actor, directory, proposal.Changes.ToArray());
@@ -431,7 +431,7 @@ public class AiAssistRequestTests(DatabaseFixture fixture, AiAppFactory factory)
     public async Task Apply_reports_a_workspace_file_changed_since_the_proposal_and_does_not_replace_it()
     {
         var (project, directory, _, values, _) = await SeedWorkspaceFiles();
-        var actor = await Actor().OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
+        var actor = await Actor().WithSystemPermissions(SystemPermission.UseAi).OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
         var proposal = await ProposeOne(actor, directory, EditValues);
         await using (var db = NewContext())
         {
@@ -453,7 +453,7 @@ public class AiAssistRequestTests(DatabaseFixture fixture, AiAppFactory factory)
     public async Task Apply_refuses_a_blueprint_generated_workspace_file_even_when_sent_directly()
     {
         var (project, directory, workspace, _, generated) = await SeedWorkspaceFiles();
-        var actor = await Actor().OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
+        var actor = await Actor().WithSystemPermissions(SystemPermission.UseAi).OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
         var change = new AiAssistChange
         {
             Op = AiAssistOps.WorkspaceFileEdit,
@@ -479,7 +479,7 @@ public class AiAssistRequestTests(DatabaseFixture fixture, AiAppFactory factory)
     public async Task Apply_does_not_treat_a_directory_file_as_a_workspace_file()
     {
         var (project, directory, workspace, _, _) = await SeedWorkspaceFiles();
-        var actor = await Actor().OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
+        var actor = await Actor().WithSystemPermissions(SystemPermission.UseAi).OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
         await using var seed = NewContext();
         var main = await seed.Files.SingleAsync(f => f.DirectoryId == directory.Id && f.WorkspaceId == null && f.Name == "main.tf", Ct);
         var change = new AiAssistChange
@@ -506,7 +506,7 @@ public class AiAssistRequestTests(DatabaseFixture fixture, AiAppFactory factory)
     public async Task Apply_reports_a_name_taken_and_a_version_moved_since_the_proposal()
     {
         var (project, _, directory, _, workspace) = await SeedDirectory();
-        var actor = await Actor().OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
+        var actor = await Actor().WithSystemPermissions(SystemPermission.UseAi).OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
         var proposal = await Propose(actor, directory, Everything);
         await using (var db = NewContext())
         {
@@ -526,7 +526,7 @@ public class AiAssistRequestTests(DatabaseFixture fixture, AiAppFactory factory)
     public async Task Apply_refuses_a_version_Caster_does_not_have()
     {
         var (project, _, directory, _, workspace) = await SeedDirectory();
-        var actor = await Actor().OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
+        var actor = await Actor().WithSystemPermissions(SystemPermission.UseAi).OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
         var change = new AiAssistChange
         {
             Op = AiAssistOps.WorkspaceVersion,
@@ -546,7 +546,7 @@ public class AiAssistRequestTests(DatabaseFixture fixture, AiAppFactory factory)
     public async Task Apply_is_forbidden_for_a_viewer()
     {
         var (project, _, directory, _, _) = await SeedDirectory();
-        var actor = await Actor().OnProject(project, [ProjectPermission.ViewProject]).SeedAsync();
+        var actor = await Actor().WithSystemPermissions(SystemPermission.UseAi).OnProject(project, [ProjectPermission.ViewProject]).SeedAsync();
         var change = new AiAssistChange { Op = AiAssistOps.FileAdd, FileName = "refused.tf", Content = "# no" };
 
         var response = await Client(actor).PostAsJsonAsync($"api/directories/{directory.Id}/ai-assist/apply", new { changes = new[] { change } }, Ct);

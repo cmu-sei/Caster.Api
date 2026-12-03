@@ -1164,7 +1164,7 @@ namespace Caster.Api.Data.Migrations
                             Description = "Can create and manage their own Projects.",
                             Immutable = false,
                             Name = "Content Developer",
-                            Permissions = new[] { 0 }
+                            Permissions = new[] { 0, 26 }
                         },
                         new
                         {

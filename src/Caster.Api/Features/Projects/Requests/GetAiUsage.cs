@@ -49,8 +49,22 @@ public class GetAiUsage
                 .Where(u => u.ProjectId == request.Id)
                 .ToListAsync(cancellationToken);
 
-            return Summarize(project.Id, project.Name, rows, aiOptions.Prices ?? new Dictionary<string, AiPrice>());
+            var summary = Summarize(project.Id, project.Name, rows, aiOptions.Prices ?? new Dictionary<string, AiPrice>());
+            return await authorizationService.Authorize([SystemPermission.ViewAiCosts], cancellationToken) ? summary : WithoutCosts(summary);
         }
+    }
+
+    /// <summary>
+    /// A summary with no dollar estimates, for a caller without ViewAiCosts. Unpriced is cleared too, since the models with no
+    /// price are the server's price list showing through.
+    /// </summary>
+    public static ProjectAiUsage WithoutCosts(ProjectAiUsage usage)
+    {
+        usage.EstimatedCostMicros = null;
+        usage.Unpriced = [];
+        foreach (var task in usage.ByTask)
+            task.EstimatedCostMicros = null;
+        return usage;
     }
 
     /// <summary>
