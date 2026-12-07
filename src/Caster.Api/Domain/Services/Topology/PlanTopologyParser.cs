@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Caster.Api.Domain.Models;
 using Caster.Api.Infrastructure.Options;
@@ -228,7 +229,7 @@ public static partial class PlanTopologyParser
                 Id = instance.Address,
                 Kind = TopologyNodeKind.Network,
                 Type = instance.Type,
-                Label = FirstVisibleString(instance, type.Label ?? ["name"]) ?? instance.Name,
+                Label = FirstString(instance.Values, type.Label ?? ["name"]) ?? instance.Name,
                 Module = instance.Module,
                 Action = instance.Action,
             };
@@ -281,14 +282,14 @@ public static partial class PlanTopologyParser
                 Id = instance.Address,
                 Kind = TopologyNodeKind.Machine,
                 Type = instance.Type,
-                Label = FirstVisibleString(instance, type.Label ?? ["name"]) ?? instance.Name,
+                Label = FirstString(instance.Values, type.Label ?? ["name"]) ?? instance.Name,
                 Module = instance.Module,
                 Action = instance.Action,
             };
 
             foreach (var (name, path) in type.Properties ?? [])
             {
-                var value = GetVisibleScalar(instance, path);
+                var value = GetScalar(instance.Values, path);
 
                 if (value != null)
                 {
@@ -876,12 +877,6 @@ public static partial class PlanTopologyParser
         public string Module { get; init; }
         public string Action { get; init; }
         public JsonElement Values { get; init; }
-
-        /// <summary>
-        /// Which of <see cref="Values"/> are sensitive: the same shape, with <c>true</c> where a
-        /// value, or everything under it, is. Undefined when Terraform gave none.
-        /// </summary>
-        public JsonElement Sensitive { get; init; }
     }
 
     /// <summary>
@@ -921,8 +916,7 @@ public static partial class PlanTopologyParser
                     Name = GetString(change, "name"),
                     Module = GetString(change, "module_address"),
                     Action = ReadAction(body),
-                    Values = values,
-                    Sensitive = sensitive,
+                    Values = Redact(values, sensitive),
                 };
             }
         }
@@ -960,8 +954,9 @@ public static partial class PlanTopologyParser
                     Name = GetString(resource, "name"),
                     Module = moduleAddress,
                     Action = "no-op",
-                    Values = resource.TryGetProperty("values", out var values) ? values : default,
-                    Sensitive = resource.TryGetProperty("sensitive_values", out var sensitive) ? sensitive : default,
+                    Values = Redact(
+                        resource.TryGetProperty("values", out var values) ? values : default,
+                        resource.TryGetProperty("sensitive_values", out var sensitive) ? sensitive : default),
                 };
             }
         }
@@ -1017,7 +1012,9 @@ public static partial class PlanTopologyParser
                     Type = type,
                     Name = name,
                     Module = module,
-                    Values = instance.TryGetProperty("attributes", out var attributes) ? attributes : default,
+                    Values = Redact(
+                        instance.TryGetProperty("attributes", out var attributes) ? attributes : default,
+                        SensitivePaths(instance)),
                 };
             }
         }
@@ -1160,46 +1157,153 @@ public static partial class PlanTopologyParser
             ? value.GetString()
             : null;
 
-    private static string FirstVisibleString(Instance instance, string[] paths) =>
-        paths.Select(x => GetVisibleScalar(instance, x)).FirstOrDefault(x => !string.IsNullOrEmpty(x));
+    /// <summary>
+    /// <paramref name="values"/> with every value <paramref name="marks"/> flags as sensitive replaced by
+    /// null. Marks have the values' shape, with <c>true</c> where a value, or everything under it, is
+    /// sensitive; an array's marks may also be an object keyed by index. Done once as an instance is read,
+    /// so nothing drawn from it (labels, properties, networks, VLANs, consoles) can show a sensitive value.
+    /// </summary>
+    private static JsonElement Redact(JsonElement values, JsonElement marks) =>
+        AnyMarked(marks) ? JsonSerializer.SerializeToElement(RedactNode(values, marks)) : values;
+
+    private static bool AnyMarked(JsonElement marks) => marks.ValueKind switch
+    {
+        JsonValueKind.True => true,
+        JsonValueKind.Object => marks.EnumerateObject().Any(x => AnyMarked(x.Value)),
+        JsonValueKind.Array => marks.EnumerateArray().Any(AnyMarked),
+        _ => false,
+    };
+
+    private static JsonNode RedactNode(JsonElement values, JsonElement marks)
+    {
+        if (marks.ValueKind == JsonValueKind.True)
+        {
+            return null;
+        }
+
+        switch (values.ValueKind)
+        {
+            case JsonValueKind.Object:
+                var obj = new JsonObject();
+                foreach (var property in values.EnumerateObject())
+                {
+                    obj[property.Name] = RedactNode(property.Value, Mark(marks, property.Name));
+                }
+                return obj;
+
+            case JsonValueKind.Array:
+                var array = new JsonArray();
+                var i = 0;
+                foreach (var item in values.EnumerateArray())
+                {
+                    array.Add(RedactNode(item, Mark(marks, i.ToString(CultureInfo.InvariantCulture), i)));
+                    i++;
+                }
+                return array;
+
+            case JsonValueKind.Undefined:
+                return null;
+
+            default:
+                return JsonNode.Parse(values.GetRawText());
+        }
+    }
+
+    private static JsonElement Mark(JsonElement marks, string name, int? index = null)
+    {
+        if (marks.ValueKind == JsonValueKind.Object && marks.TryGetProperty(name, out var mark))
+        {
+            return mark;
+        }
+
+        if (index is { } i && marks.ValueKind == JsonValueKind.Array && i < marks.GetArrayLength())
+        {
+            return marks[i];
+        }
+
+        return default;
+    }
 
     /// <summary>
-    /// <see cref="GetScalar"/>, except that a value Terraform marks as sensitive is null, so a
-    /// configured label or property path can't copy a password into the topology people view.
+    /// A state file's <c>sensitive_attributes</c>, a list of paths of <c>get_attr</c> and <c>index</c> steps,
+    /// as marks for <see cref="Redact"/>.
     /// </summary>
-    private static string GetVisibleScalar(Instance instance, string path) =>
-        IsSensitive(instance.Sensitive, path) ? null : GetScalar(instance.Values, path);
-
-    /// <summary>Whether <paramref name="path"/>, or anything holding it, is marked <c>true</c> in <paramref name="sensitive"/>.</summary>
-    private static bool IsSensitive(JsonElement sensitive, string path)
+    private static JsonElement SensitivePaths(JsonElement instance)
     {
-        var current = sensitive;
-
-        foreach (var part in path.Split('.'))
+        if (!instance.TryGetProperty("sensitive_attributes", out var paths) || paths.ValueKind != JsonValueKind.Array)
         {
-            if (current.ValueKind == JsonValueKind.True)
+            return default;
+        }
+
+        var root = new JsonObject();
+
+        foreach (var path in paths.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.Array))
+        {
+            var keys = path.EnumerateArray().Select(StepKey).ToList();
+
+            if (keys.Count == 0 || keys.Any(x => x is null))
             {
-                return true;
+                continue;
             }
 
-            if (current.ValueKind == JsonValueKind.Object && current.TryGetProperty(part, out var child))
+            // Walks down, making objects on the way; a step under one already marked whole is covered.
+            JsonObject node = root;
+
+            for (var i = 0; i < keys.Count - 1 && node is not null; i++)
             {
-                current = child;
+                if (node[keys[i]] is JsonObject child)
+                {
+                    node = child;
+                }
+                else if (node[keys[i]] is null)
+                {
+                    child = new JsonObject();
+                    node[keys[i]] = child;
+                    node = child;
+                }
+                else
+                {
+                    node = null;
+                }
             }
-            else if (current.ValueKind == JsonValueKind.Array &&
-                int.TryParse(part, NumberStyles.None, CultureInfo.InvariantCulture, out var i) &&
-                i < current.GetArrayLength())
+
+            if (node is not null)
             {
-                current = current[i];
-            }
-            else
-            {
-                return false;
+                node[keys[^1]] = true;
             }
         }
 
-        return current.ValueKind == JsonValueKind.True;
+        return JsonSerializer.SerializeToElement(root);
     }
+
+    /// <summary>A step's key: the attribute name, or the index or map key as text.</summary>
+    private static string StepKey(JsonElement step)
+    {
+        if (!step.TryGetProperty("value", out var value))
+        {
+            return null;
+        }
+
+        if (value.ValueKind == JsonValueKind.String)
+        {
+            return value.GetString();
+        }
+
+        if (value.ValueKind == JsonValueKind.Object && value.TryGetProperty("value", out var key))
+        {
+            return key.ValueKind switch
+            {
+                JsonValueKind.String => key.GetString(),
+                JsonValueKind.Number => key.GetRawText(),
+                _ => null,
+            };
+        }
+
+        return null;
+    }
+
+    private static string FirstString(JsonElement element, string[] paths) =>
+        paths.Select(x => GetScalar(element, x)).FirstOrDefault(x => !string.IsNullOrEmpty(x));
 
     /// <summary>Follows a dotted path such as <c>cpu.0.cores</c> and returns a string or number as text.</summary>
     private static string GetScalar(JsonElement element, string path)
