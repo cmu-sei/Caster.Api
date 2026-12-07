@@ -202,12 +202,13 @@ namespace Caster.Api.Features.Runs.EventHandlers
             // A failed plan has nothing to allocate, and reading its JSON would replace its error.
             if (dynamicHost && !isError)
             {
-                // A resumed run never selected its host in this call.
-                host ??= await SelectHost(workspace, projectId);
+                // A resumed run didn't select its host in this call: its plan was made for the host
+                // written into its host file when it was queued, which may no longer be the least used.
+                host ??= workspace.HostId.HasValue ? workspace.Host : await HostOfPlan(workingDir, projectId);
 
                 if (host == null)
                 {
-                    _output.AddLine("No Host could be found to use for this Plan");
+                    _output.AddLine("Could not tell which Host this Plan was made for");
                     return true;
                 }
 
@@ -307,6 +308,37 @@ namespace Caster.Api.Features.Runs.EventHandlers
             {
                 _logger.LogWarning(ex, "Could not clear the older topologies of workspace {WorkspaceId}.", workspace.Id);
             }
+        }
+
+        /// <summary>
+        /// The host named in the plan's host file, if exactly one of the project's hosts has its name and
+        /// datastore.
+        /// </summary>
+        private async Task<Host> HostOfPlan(string workingDir, Guid projectId)
+        {
+            var path = System.IO.Path.Combine(workingDir, Host.HostFileName);
+
+            if (!System.IO.File.Exists(path))
+            {
+                return null;
+            }
+
+            var values = (await System.IO.File.ReadAllLinesAsync(path))
+                .Select(x => x.Split('=', 2))
+                .Where(x => x.Length == 2)
+                .ToDictionary(x => x[0].Trim(), x => x[1].Trim().Trim('"'), StringComparer.Ordinal);
+
+            if (!values.TryGetValue("vsphere_host_name", out var name) || !values.TryGetValue("vsphere_datastore", out var datastore))
+            {
+                return null;
+            }
+
+            var hosts = await _db.ProjectHosts(projectId)
+                .Where(h => h.Name == name && h.Datastore == datastore)
+                .Take(2)
+                .ToListAsync();
+
+            return hosts.Count == 1 ? hosts[0] : null;
         }
 
         /// <summary>The workspace's host if it has one, else the least used enabled host of its project and the project's group.</summary>

@@ -64,17 +64,54 @@ public class RunAddedHandlerTests(DatabaseFixture fixture) : DatabaseTestBase(fi
         Assert.Equal(RunStatus.Failed, await ReadBack(db => db.Runs.Where(x => x.Id == run.Id).Select(x => x.Status).SingleAsync(Ct)));
     }
 
+    /// <summary>
+    /// The plan was made with the host file written when the run was queued. Another host may have become
+    /// the least used since; allocation goes to the plan's host, not to whichever is least used now.
+    /// </summary>
     [Fact]
-    public async Task A_resumed_plan_selects_its_host_for_allocation()
+    public async Task A_resumed_plan_allocates_to_the_host_its_plan_was_made_for()
     {
-        var (run, _) = await SeedDynamicHostRun(PlanStatus.PostPlanning);
-        _terraform.Plan(default, default, default, default, default, default, default, default)
-            .ReturnsForAnyArgs(new TerraformResult { ExitCode = 0, Output = "" });
-        _terraform.GetPlanJson(default).ReturnsForAnyArgs(new TerraformResult { ExitCode = 0, Output = """{"resource_changes":[]}""" });
+        var (run, workspace) = await SeedDynamicHostRun(PlanStatus.PostPlanning);
+        var planned = await Db.Hosts.SingleAsync(x => x.ProjectId == workspace.Directory.ProjectId, Ct);
+        var other = TestData.Host("other-host");
+        other.ProjectId = planned.ProjectId;
+        var busy = TestData.Workspace(workspace.Directory, "busy");
+        await Seed(other, busy, new HostMachine { Id = Guid.NewGuid(), HostId = planned.Id, WorkspaceId = busy.Id, Name = "vm" });
+        WriteHostFile(workspace, planned);
+        Planned(new TerraformResult { ExitCode = 0, Output = "" });
 
         await Handle(run);
 
-        await _terraform.ReceivedWithAnyArgs(1).GetPlanJson(default);
-        Assert.Equal(RunStatus.Planned, await ReadBack(db => db.Runs.Where(x => x.Id == run.Id).Select(x => x.Status).SingleAsync(Ct)));
+        Assert.Equal(RunStatus.Planned, await RunStatusOf(run));
+        Assert.Equal(planned.Id, await ReadBack(db => db.Workspaces.Where(x => x.Id == workspace.Id).Select(x => x.HostId).SingleAsync(Ct)));
     }
+
+    [Fact]
+    public async Task A_resumed_plan_whose_host_cannot_be_told_fails()
+    {
+        var (run, _) = await SeedDynamicHostRun(PlanStatus.PostPlanning);
+        Planned(new TerraformResult { ExitCode = 0, Output = "" });
+
+        await Handle(run);
+
+        await _terraform.DidNotReceiveWithAnyArgs().GetPlanJson(default);
+        Assert.Equal(RunStatus.Failed, await RunStatusOf(run));
+    }
+
+    private void Planned(TerraformResult result)
+    {
+        _terraform.Plan(default, default, default, default, default, default, default, default).ReturnsForAnyArgs(result);
+        _terraform.GetPlanJson(default).ReturnsForAnyArgs(new TerraformResult { ExitCode = 0, Output = """{"resource_changes":[]}""" });
+    }
+
+    private static void WriteHostFile(Workspace workspace, Host host)
+    {
+        var workingDir = workspace.GetPath(TestConfiguration.TerraformRootWorkingDirectory);
+        System.IO.Directory.CreateDirectory(workingDir);
+        var file = host.GetHostFile();
+        System.IO.File.WriteAllText(System.IO.Path.Combine(workingDir, file.Name), file.Content);
+    }
+
+    private Task<RunStatus> RunStatusOf(Run run) =>
+        ReadBack(db => db.Runs.Where(x => x.Id == run.Id).Select(x => x.Status).SingleAsync(Ct));
 }
