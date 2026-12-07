@@ -61,7 +61,7 @@ Groups can also optionally be integrated with your Identity Provider. See Identi
 
 The UI receives live updates over SignalR (`/hubs/project`). A connection only receives a project's, workspace's or design's updates, or an admin page's, after joining it, and only reads a run's output stream after starting it, both with the permission the matching API request needs.
 
-Each join or stream is checked with the user's permissions at that moment, not those the connection had when it opened. When a change takes permissions away, Caster checks every connection of the affected users again, with their permissions read fresh, and ends what they may no longer see: the connection leaves the group, an output stream ends with an error, and the client is sent `SubscriptionsRevoked` with what it lost (`[{ "kind": "Project", "id": "..." }]`). The UI then leaves a project page it can no longer open. These changes are re-checked:
+Each join or stream is checked with the user's permissions at that moment, not those the connection had when it opened. When a change takes permissions away, Caster checks every connection of the affected users again, with their permissions read fresh, and ends what they may no longer see: the connection leaves the group, an output stream ends with an error, and the client is sent `SubscriptionsRevoked` with what it lost (`[{ "kind": "Project", "id": "..." }]`). A connection that loses a project also leaves its presence, so the others no longer see that user as having it open. The UI then leaves a project page it can no longer open. These changes are re-checked:
 
 * a project membership removed or changed, for its user or every member of its group;
 * a project group membership removed or changed, and a project moved out of a project group;

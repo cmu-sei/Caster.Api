@@ -26,6 +26,7 @@ public class ProjectHubAccessTests(DatabaseFixture fixture) : DatabaseTestBase(f
     private readonly ProjectHubConnections _connections = new();
     private readonly HubLifetimeManager<ProjectHub> _lifetime = Substitute.For<HubLifetimeManager<ProjectHub>>();
     private readonly Principals _principals = new();
+    private readonly ProjectPresenceTracker _presence = new();
 
     [Fact]
     public async Task A_subscription_still_allowed_is_kept()
@@ -126,7 +127,7 @@ public class ProjectHubAccessTests(DatabaseFixture fixture) : DatabaseTestBase(f
         var user = principal.Build();
         var harness = new HubHarness(principal.UserId, user, connectionId);
         var access = new ProjectHubAccess(_connections, _principals, AuthorizationHarness.CreateCasterAuthorizationService(Db, user),
-            _lifetime, Substitute.For<ILogger<ProjectHubAccess>>());
+            _lifetime, _presence, Substitute.For<ILogger<ProjectHubAccess>>());
 
         return (access, harness);
     }

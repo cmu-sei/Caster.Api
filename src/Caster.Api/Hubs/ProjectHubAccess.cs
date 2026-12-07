@@ -194,9 +194,11 @@ public class ProjectHubAccess(
     IHubPrincipalRefresher refresher,
     ICasterAuthorizationService authorization,
     HubLifetimeManager<ProjectHub> lifetimeManager,
+    IProjectPresenceTracker presence,
     ILogger<ProjectHubAccess> logger)
 {
-    public async Task JoinAsync(HubCallerContext context, IGroupManager groups, string group, HubSubscription subscription, HubAccessCheck check)
+    /// <param name="joined">Runs under the connection's lock once it is in the group, for what must change with it.</param>
+    public async Task JoinAsync(HubCallerContext context, IGroupManager groups, string group, HubSubscription subscription, HubAccessCheck check, Func<Task> joined = null)
     {
         var connection = connections.For(context);
         var cancellationToken = context.ConnectionAborted;
@@ -215,6 +217,9 @@ public class ProjectHubAccess(
 
             await groups.AddToGroupAsync(context.ConnectionId, group, cancellationToken);
             connection.Groups[group] = (subscription, check);
+
+            if (joined is not null)
+                await joined();
         }
         finally
         {
@@ -344,11 +349,30 @@ public class ProjectHubAccess(
                 connection.Lock.Release();
             }
 
+            // A user who can't see the project any more isn't shown to the others as having it open.
+            foreach (var projectId in revoked.Where(x => x.Kind == HubSubscription.Project && x.Id.HasValue).Select(x => x.Id.Value))
+            {
+                if (presence.Leave(projectId, connection.ConnectionId) is { Changed: true } left)
+                    await TrySendPresence(left.State, cancellationToken);
+            }
+
             if (revoked.Count > 0)
             {
                 await lifetimeManager.SendConnectionAsync(connection.ConnectionId, ProjectHubMethods.SubscriptionsRevoked,
                     [revoked], cancellationToken);
             }
+        }
+    }
+
+    private async Task TrySendPresence(PresenceState state, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await lifetimeManager.SendGroupAsync(state.ProjectId.ToString(), ProjectHubMethods.PresenceChanged, [state], cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Could not send presence for project {ProjectId}", state.ProjectId);
         }
     }
 

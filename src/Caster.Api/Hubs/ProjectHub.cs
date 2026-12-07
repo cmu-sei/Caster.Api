@@ -12,9 +12,11 @@ using Caster.Api.Domain.Models;
 using Caster.Api.Domain.Services;
 using Caster.Api.Infrastructure.Authorization;
 using Caster.Api.Infrastructure.Exceptions;
+using Caster.Api.Infrastructure.Extensions;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace Caster.Api.Hubs;
 
@@ -25,13 +27,23 @@ public class ProjectHub : Hub
     private readonly CasterContext _db;
     private readonly ProjectHubAccess _access;
     private readonly ProjectHubConnections _connections;
+    private readonly IProjectPresenceTracker _presence;
+    private readonly ILogger<ProjectHub> _logger;
 
-    public ProjectHub(IOutputService outputService, CasterContext db, ProjectHubAccess access, ProjectHubConnections connections)
+    public ProjectHub(
+        IOutputService outputService,
+        CasterContext db,
+        ProjectHubAccess access,
+        ProjectHubConnections connections,
+        IProjectPresenceTracker presence,
+        ILogger<ProjectHub> logger)
     {
         _outputService = outputService;
         _db = db;
         _access = access;
         _connections = connections;
+        _presence = presence;
+        _logger = logger;
     }
 
     public override async Task OnConnectedAsync()
@@ -43,6 +55,13 @@ public class ProjectHub : Hub
     public override async Task OnDisconnectedAsync(Exception exception)
     {
         _connections.Remove(Context.ConnectionId);
+
+        // Forget the connection first, so that a send that fails can't leave it listed.
+        foreach (var change in _presence.LeaveAll(Context.ConnectionId).Where(x => x.Changed))
+        {
+            await TrySendPresence(change.State);
+        }
+
         await base.OnDisconnectedAsync(exception);
     }
 
@@ -59,11 +78,52 @@ public class ProjectHub : Hub
 
     private Task Leave(string group) => _access.LeaveAsync(Context, Groups, group);
 
-    public Task JoinProject(Guid projectId) =>
-        Join(projectId.ToString(), new(HubSubscription.Project, projectId),
-            ProjectCheck<Project>(projectId, [SystemPermission.ViewProjects], [ProjectPermission.ViewProject]));
+    /// <summary>
+    /// Adds the connection to the project's group and to the project's presence, telling the group who is
+    /// there when this is the caller's first connection to it.
+    /// </summary>
+    /// <returns>
+    /// Everyone with the project open, the caller included, as of a version. An update can reach the caller
+    /// before this answer does, so the caller keeps whichever has the higher version.
+    /// </returns>
+    public async Task<PresenceState> JoinProject(Guid projectId)
+    {
+        PresenceChange change = null;
 
-    public Task LeaveProject(Guid projectId) => Leave(projectId.ToString());
+        // Joined under the connection's lock with the group, so a re-check of the user's access that
+        // takes the project away also takes them out of its presence.
+        await _access.JoinAsync(Context, Groups, projectId.ToString(), new(HubSubscription.Project, projectId),
+            ProjectCheck<Project>(projectId, [SystemPermission.ViewProjects], [ProjectPermission.ViewProject]),
+            async () => change = _presence.Join(projectId, Context.ConnectionId, await GetPresentUser()));
+
+        // The connection can have closed while this was waiting. Its disconnect has then already looked for
+        // what it had open and may have found nothing, so a join that registered it now must not leave it
+        // registered.
+        if (change is null || Context.ConnectionAborted.IsCancellationRequested)
+        {
+            var left = _presence.Leave(projectId, Context.ConnectionId);
+
+            if (left is { Changed: true })
+                await TrySendPresence(left.State);
+
+            return left?.State ?? change?.State ?? new PresenceState(projectId, 0, []);
+        }
+
+        if (change.Changed)
+            await TrySendPresence(change.State);
+
+        return change.State;
+    }
+
+    public async Task LeaveProject(Guid projectId)
+    {
+        await Leave(projectId.ToString());
+
+        var change = _presence.Leave(projectId, Context.ConnectionId);
+
+        if (change is { Changed: true })
+            await TrySendPresence(change.State);
+    }
 
     public Task JoinProjectAdmin(Guid projectId) =>
         Join(ProjectHubMethods.GetProjectAdminGroup(projectId), new(HubSubscription.ProjectAdmin, projectId),
@@ -108,6 +168,43 @@ public class ProjectHub : Hub
         Join(nameof(HubGroups.EnvironmentSetsAdmin), new(HubSubscription.EnvironmentSetsAdmin, null), SystemCheck(SystemPermission.ViewEnvironmentSets));
 
     public Task LeaveEnvironmentSetsAdmin() => Leave(nameof(HubGroups.EnvironmentSetsAdmin));
+
+    private Task SendPresence(PresenceState state) =>
+        Clients.Group(state.ProjectId.ToString()).SendAsync(ProjectHubMethods.PresenceChanged, state);
+
+    // A send that fails only costs the others one update. The tracker has already changed by then, so it
+    // must not fail the caller's join or leave, or stop the sends after it.
+    private async Task TrySendPresence(PresenceState state)
+    {
+        try
+        {
+            await SendPresence(state);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not send presence for project {ProjectId}", state.ProjectId);
+        }
+    }
+
+    /// <summary>
+    /// The caller as the others see them: the token's name, else the name Caster stored for the user, else
+    /// their id.
+    /// </summary>
+    private async Task<PresentUser> GetPresentUser()
+    {
+        var id = Context.User.GetId();
+        var name = Context.User.FindFirst("name")?.Value;
+
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            name = await _db.Users
+                .Where(x => x.Id == id)
+                .Select(x => x.Name)
+                .FirstOrDefaultAsync(Context.ConnectionAborted);
+        }
+
+        return new PresentUser(id, string.IsNullOrWhiteSpace(name) ? id.ToString() : name);
+    }
 
     #region RunOutput
 
@@ -239,6 +336,8 @@ public static class ProjectHubMethods
     public const string ProjectMembershipCreated = nameof(ProjectMembershipCreated);
     public const string ProjectMembershipUpdated = nameof(ProjectMembershipUpdated);
     public const string ProjectMembershipDeleted = nameof(ProjectMembershipDeleted);
+
+    public const string PresenceChanged = nameof(PresenceChanged);
 
     /// <summary>
     /// Sent to a connection that lost subscriptions because its user's permissions changed, with the

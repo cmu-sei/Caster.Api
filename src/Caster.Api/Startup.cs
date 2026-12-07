@@ -233,6 +233,7 @@ namespace Caster.Api
             services.AddScoped<IHubPrincipalRefresher, HubPrincipalRefresher>();
             services.AddScoped<ProjectHubAccess>();
             services.AddSingleton<IOutputService, OutputService>();
+            services.AddSingleton<IProjectPresenceTracker, ProjectPresenceTracker>();
 
             services.AddSingleton<IFileVersionScrubService, FileVersionScrubService>();
             services.AddSingleton<IHostedService>(x => x.GetService<IFileVersionScrubService>());

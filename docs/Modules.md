@@ -61,14 +61,14 @@ Terraform__ModuleSources__0__Layout=Subdirectories
 
 ### Repository Requirements
 
-* **Versions are git tags.** Every tag is a version. A repository with no tags fails to sync with an error saying so, because a Design could never reference an untagged Module.
+* **Versions are git tags.** Every tag is a version. A repository with no tags, or with tags but no Module in any of them, has zero Modules: the sync succeeds, reports no error, and lists nothing until a tagged commit contains a Module. Asking for one named Module that is not there still fails.
 * In the `Subdirectories` layout, a plain tag (`v1.0.0`) versions every Module in the repository. A tag of the form `<subdir>/<version>` (`network-segment/v1.2.0`) versions only that Module, so Modules can be released independently.
 * **A Module root must contain `variables.tf.json` or `outputs.tf.json`.** Caster reads variables and outputs from these files in Terraform's JSON syntax. Modules written only in HCL (`variables.tf`, `outputs.tf`) are not discovered.
 * An optional `caster.json` in a Module root sets `displayName` and `description`, so the Modules of one repository get distinct labels in Designer.
 
 ### When Sources Sync
 
-Listing Modules (`GET /api/modules`, which every Designer and Modules page load sends) syncs each source first. A source whose tags have not changed since the last sync is not cloned again. If a source fails to sync, the stored Modules are still served, and `GET /api/modules/sources` reports the error for each source.
+Listing Modules (`GET /api/modules`, which every Designer and Modules page load sends) syncs each source first. A source whose tags have not changed since the last sync is not cloned again. If a source fails to sync, the stored Modules are still served, and `GET /api/modules/sources` reports the error for each source. The API log records a source's failure in full once, again when the error changes, and as a reminder after 15 minutes, then after 30 minutes, 1 hour, and so on up to every 4 hours while it keeps failing the same way; it logs a line when the source syncs again.
 
 To re-read one Module even when its tags have not changed (for example after a tag was moved), enter the source `Name`, or `Name/subdirectory` for one Module of a `Subdirectories` source, in **External Module ID** on *Administration > Modules* and click **Add/Update the Modules from this source**.
 
