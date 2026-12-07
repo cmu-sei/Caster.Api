@@ -33,13 +33,15 @@ namespace Caster.Api.Domain.Services
         private readonly CasterContext _context;
         private readonly ClaimsTransformationOptions _options;
         private IMemoryCache _cache;
+        private readonly PermissionChangeCounter _changes;
         private ClaimsPrincipal _currentClaimsPrincipal;
 
-        public UserClaimsService(CasterContext context, IMemoryCache cache, ClaimsTransformationOptions options)
+        public UserClaimsService(CasterContext context, IMemoryCache cache, ClaimsTransformationOptions options, PermissionChangeCounter changes = null)
         {
             _context = context;
             _options = options;
             _cache = cache;
+            _changes = changes;
         }
 
         public async Task<ClaimsPrincipal> AddUserClaims(ClaimsPrincipal principal, bool update)
@@ -62,6 +64,8 @@ namespace Caster.Api.Domain.Services
 
             if (claims == null)
             {
+                // Permissions read before a change that took some away aren't cached after it.
+                var generation = _changes?.Generation;
                 claims = [];
                 var user = await ValidateUser(userId, principal.FindFirst("name")?.Value, update);
 
@@ -76,7 +80,7 @@ namespace Caster.Api.Domain.Services
 
                     claims.AddRange(await GetPermissionClaims(userId, principal));
 
-                    if (_options.EnableCaching)
+                    if (_options.EnableCaching && _changes?.Generation == generation)
                     {
                         _cache.Set(userId, claims, new MemoryCacheEntryOptions().SetAbsoluteExpiration(TimeSpan.FromSeconds(_options.CacheExpirationSeconds)));
                     }

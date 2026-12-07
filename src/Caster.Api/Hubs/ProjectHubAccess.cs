@@ -44,7 +44,7 @@ public sealed record HubSubscription(string Kind, Guid? Id)
 /// streams it reads, each with the check that let it in. SignalR only checks a permission when a group is
 /// joined or a stream starts, so without this a user removed from a project kept receiving its broadcasts.
 /// </summary>
-public class ProjectHubConnections
+public class ProjectHubConnections(PermissionChangeCounter changes = null)
 {
     private readonly ConcurrentDictionary<string, HubConnectionAccess> _connections = new(StringComparer.Ordinal);
 
@@ -63,6 +63,8 @@ public class ProjectHubConnections
         foreach (var projectId in projectIds)
             _projectChanged[projectId] = now;
 
+        changes?.Changed();
+
         // Only an entry still holding the time read here is removed, so a change noted meanwhile stays.
         foreach (var entry in _projectChanged)
         {
@@ -72,7 +74,11 @@ public class ProjectHubConnections
     }
 
     /// <summary>Notes that a change that can reach any project or admin page was just made.</summary>
-    public void AccessChangedEverywhere() => Interlocked.Exchange(ref _allChanged, DateTime.UtcNow.Ticks);
+    public void AccessChangedEverywhere()
+    {
+        Interlocked.Exchange(ref _allChanged, DateTime.UtcNow.Ticks);
+        changes?.Changed();
+    }
 
     /// <summary>Whether access to <paramref name="projectId"/>, or to everything, changed within <paramref name="window"/>.</summary>
     public bool ChangedWithin(Guid? projectId, TimeSpan window)

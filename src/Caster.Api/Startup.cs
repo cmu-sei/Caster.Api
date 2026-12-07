@@ -229,6 +229,7 @@ namespace Caster.Api
             services.AddSingleton<Domain.Services.IAuthenticationService, Domain.Services.AuthenticationService>();
             services.AddSingleton<ILockService, LockService>();
             services.AddSingleton<IUserIdProvider, SubUserIdProvider>();
+            services.AddSingleton<PermissionChangeCounter>();
             services.AddSingleton<ProjectHubConnections>();
             services.AddScoped<IHubPrincipalRefresher, HubPrincipalRefresher>();
             services.AddScoped<ProjectHubAccess>();
