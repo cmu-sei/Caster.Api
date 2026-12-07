@@ -44,14 +44,26 @@ namespace Caster.Api.Domain.Services
             _changes = changes;
         }
 
+        /// <summary>
+        /// A user's cached permissions, with the <see cref="PermissionChangeCounter.Generation"/> read before
+        /// they were. An entry from before the latest change is not used: a change can take permissions away
+        /// from users whose entries it doesn't clear, such as members of a group through their token.
+        /// </summary>
+        private sealed record CachedClaims(long? Generation, List<Claim> Claims);
+
         public async Task<ClaimsPrincipal> AddUserClaims(ClaimsPrincipal principal, bool update)
         {
-            List<Claim> claims;
+            List<Claim> claims = null;
             var identity = (ClaimsIdentity)principal.Identity;
             var userId = principal.GetId();
 
+            if (_cache.TryGetValue(userId, out CachedClaims cached) && cached.Generation == _changes?.Generation)
+            {
+                claims = cached.Claims;
+            }
+
             // Don't use cached claims if given a new token and we are using roles or groups from the token
-            if (_cache.TryGetValue(userId, out claims) && (_options.UseGroupsFromIdP || _options.UseRolesFromIdP))
+            if (claims != null && (_options.UseGroupsFromIdP || _options.UseRolesFromIdP))
             {
                 var cachedTokenId = claims.FirstOrDefault(x => x.Type == JwtRegisteredClaimNames.Jti)?.Value;
                 var newTokenId = identity.Claims.FirstOrDefault(x => x.Type == JwtRegisteredClaimNames.Jti)?.Value;
@@ -64,7 +76,7 @@ namespace Caster.Api.Domain.Services
 
             if (claims == null)
             {
-                // Permissions read before a change that took some away aren't cached after it.
+                // Read before the permissions: an entry stored after a change made meanwhile is then never used.
                 var generation = _changes?.Generation;
                 claims = [];
                 var user = await ValidateUser(userId, principal.FindFirst("name")?.Value, update);
@@ -82,7 +94,7 @@ namespace Caster.Api.Domain.Services
 
                     if (_options.EnableCaching && _changes?.Generation == generation)
                     {
-                        _cache.Set(userId, claims, new MemoryCacheEntryOptions().SetAbsoluteExpiration(TimeSpan.FromSeconds(_options.CacheExpirationSeconds)));
+                        _cache.Set(userId, new CachedClaims(generation, claims), new MemoryCacheEntryOptions().SetAbsoluteExpiration(TimeSpan.FromSeconds(_options.CacheExpirationSeconds)));
                     }
                 }
             }

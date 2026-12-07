@@ -25,7 +25,7 @@ namespace Caster.Api.Hubs;
 /// change to a user group's name or a system role, which a token can match by name and which can reach any
 /// project or admin page, re-checks every connection; only system administrators can make those.
 /// </remarks>
-public class ProjectHubAccessEventHandler(ProjectHubAccess access, ProjectHubConnections connections, CasterContext dbContext) :
+public class ProjectHubAccessEventHandler(ProjectHubAccess access, CasterContext dbContext) :
     INotificationHandler<EntityUpdated<ProjectMembership>>,
     INotificationHandler<EntityDeleted<ProjectMembership>>,
     INotificationHandler<EntityUpdated<ProjectGroupMembership>>,
@@ -109,8 +109,8 @@ public class ProjectHubAccessEventHandler(ProjectHubAccess access, ProjectHubCon
 
     private Task Projects(IEnumerable<Guid> projectIds) => access.RevalidateProjectsAsync(projectIds);
 
-    private Task Users(Guid userId) =>
-        connections.IsEmpty ? Task.CompletedTask : access.RevalidateUsersAsync([userId]);
+    // Always runs too: the change is noted, so permissions read before it aren't cached after it.
+    private Task Users(Guid userId) => access.RevalidateUsersAsync([userId]);
 
     private Task All() => access.RevalidateAllAsync();
 }

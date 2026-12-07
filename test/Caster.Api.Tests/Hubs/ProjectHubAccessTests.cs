@@ -144,7 +144,7 @@ public class ProjectHubAccessTests(DatabaseFixture fixture) : DatabaseTestBase(f
         var (access, harness) = Connect(new ClaimsPrincipalBuilder().WithProject(project.Id, ProjectPermission.ViewProject));
         await Join(access, harness, project.Id);
         _principals.Now[harness.UserId] = new ClaimsPrincipalBuilder().WithUserId(harness.UserId).Build();
-        var handler = new ProjectHubAccessEventHandler(access, _connections, Db);
+        var handler = new ProjectHubAccessEventHandler(access, Db);
 
         await (change switch
         {
@@ -169,7 +169,7 @@ public class ProjectHubAccessTests(DatabaseFixture fixture) : DatabaseTestBase(f
         var (access, harness) = Connect(new ClaimsPrincipalBuilder().WithProject(project.Id, ProjectPermission.ViewProject));
         await Join(access, harness, project.Id);
         _principals.Now[harness.UserId] = new ClaimsPrincipalBuilder().WithUserId(harness.UserId).Build();
-        var handler = new ProjectHubAccessEventHandler(access, _connections, Db);
+        var handler = new ProjectHubAccessEventHandler(access, Db);
 
         await handler.Handle(new EntityDeleted<ProjectMembership>(new ProjectMembership { ProjectId = other.Id, GroupId = Guid.NewGuid() }), Ct);
 
@@ -211,7 +211,7 @@ public class ProjectHubAccessTests(DatabaseFixture fixture) : DatabaseTestBase(f
         var project = TestData.Project();
         var other = TestData.Project();
         await Seed(project, other);
-        var handler = new ProjectHubAccessEventHandler(CreateAccess(new ClaimsPrincipalBuilder()), _connections, Db);
+        var handler = new ProjectHubAccessEventHandler(CreateAccess(new ClaimsPrincipalBuilder()), Db);
 
         await handler.Handle(new EntityDeleted<ProjectMembership>(new ProjectMembership { ProjectId = project.Id, GroupId = Guid.NewGuid() }), Ct);
         var (access, harness) = Connect(new ClaimsPrincipalBuilder().WithProject(project.Id, ProjectPermission.ViewProject).WithProject(other.Id, ProjectPermission.ViewProject));

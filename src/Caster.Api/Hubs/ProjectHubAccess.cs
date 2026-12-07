@@ -74,6 +74,9 @@ public class ProjectHubConnections(PermissionChangeCounter changes = null)
     }
 
     /// <summary>Notes that a change that can reach any project or admin page was just made.</summary>
+    /// <summary>Notes that one user's access just changed, so permissions cached before it aren't used.</summary>
+    public void UserAccessChanged() => changes?.Changed();
+
     public void AccessChangedEverywhere()
     {
         Interlocked.Exchange(ref _allChanged, DateTime.UtcNow.Ticks);
@@ -401,7 +404,12 @@ public class ProjectHubAccess(
     public Task RevalidateUsersAsync(IEnumerable<Guid> userIds)
     {
         var ids = userIds.ToHashSet();
-        return ids.Count == 0 ? Task.CompletedTask : RevalidateAsync(connections.OfUsers(ids));
+
+        if (ids.Count == 0)
+            return Task.CompletedTask;
+
+        connections.UserAccessChanged();
+        return RevalidateAsync(connections.OfUsers(ids));
     }
 
     /// <summary>
