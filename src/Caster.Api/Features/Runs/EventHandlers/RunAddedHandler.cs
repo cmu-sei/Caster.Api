@@ -114,18 +114,7 @@ namespace Caster.Api.Features.Runs.EventHandlers
 
                 if (dynamicHost)
                 {
-                    // check if host already selected for this workspace
-                    if (workspace.HostId.HasValue)
-                    {
-                        host = workspace.Host;
-                    }
-                    else
-                    {
-                        // select a host from the project's own and its group's. multiply by 1.0 to cast as double
-                        host = await _db.ProjectHosts(projectId)
-                            .Where(h => h.Enabled && !h.Development)
-                            .OrderBy(h => (h.Machines.Count * 1.0 / h.MaximumMachines * 1.0) * 100.0).FirstOrDefaultAsync();
-                    }
+                    host = await SelectHost(workspace, projectId);
 
                     if (host == null)
                     {
@@ -210,8 +199,18 @@ namespace Caster.Api.Features.Runs.EventHandlers
 
             TerraformResult showResult = null;
 
-            if (dynamicHost)
+            // A failed plan has nothing to allocate, and reading its JSON would replace its error.
+            if (dynamicHost && !isError)
             {
+                // A resumed run never selected its host in this call.
+                host ??= await SelectHost(workspace, projectId);
+
+                if (host == null)
+                {
+                    _output.AddLine("No Host could be found to use for this Plan");
+                    return true;
+                }
+
                 var result = showResult = await _terraformService.GetPlanJson(workspace);
                 isError = result.IsError;
 
@@ -308,6 +307,20 @@ namespace Caster.Api.Features.Runs.EventHandlers
             {
                 _logger.LogWarning(ex, "Could not clear the older topologies of workspace {WorkspaceId}.", workspace.Id);
             }
+        }
+
+        /// <summary>The workspace's host if it has one, else the least used enabled host of its project and the project's group.</summary>
+        private async Task<Host> SelectHost(Workspace workspace, Guid projectId)
+        {
+            if (workspace.HostId.HasValue)
+            {
+                return workspace.Host;
+            }
+
+            // multiply by 1.0 to cast as double
+            return await _db.ProjectHosts(projectId)
+                .Where(h => h.Enabled && !h.Development)
+                .OrderBy(h => (h.Machines.Count * 1.0 / h.MaximumMachines * 1.0) * 100.0).FirstOrDefaultAsync();
         }
 
         private async Task<Domain.Models.Plan> CreatePlan(Domain.Models.Run run)
