@@ -148,11 +148,15 @@ public class KubernetesJobSpecTests
         Assert.Equal($"root/{_workspace.Id}", job.Spec.Template.Spec.Containers[0].VolumeMounts[0].SubPath);
     }
 
-    [Fact]
-    public void A_template_host_path_holding_the_host_volume_is_left_out()
+    [Theory]
+    [InlineData("/mnt/data")]
+    [InlineData("/mnt/data/./terraform")]
+    [InlineData("/mnt/data//terraform/")]
+    [InlineData("/mnt/other/../data/terraform/root")]
+    public void A_template_host_path_reaching_the_host_volume_is_left_out(string hostPath)
     {
         var template = Template(
-            [new V1Volume { Name = "host-all", HostPath = new V1HostPathVolumeSource { Path = "/mnt/data" } }],
+            [new V1Volume { Name = "host-all", HostPath = new V1HostPathVolumeSource { Path = hostPath } }],
             [new V1VolumeMount { Name = "host-all", MountPath = "/all" }]);
         var service = Service(x =>
         {

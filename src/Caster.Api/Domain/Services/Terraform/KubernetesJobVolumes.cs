@@ -199,6 +199,36 @@ public static class KubernetesJobVolumes
     }
 
     /// <summary>
+    /// An absolute POSIX path as the node resolves it: repeated separators and <c>.</c> segments dropped
+    /// and <c>..</c> applied. Null if it isn't absolute. Symbolic links can't be resolved from here.
+    /// </summary>
+    internal static string Canonical(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !path.Trim().StartsWith('/'))
+            return null;
+
+        var segments = new List<string>();
+
+        foreach (var segment in path.Trim().Split('/'))
+        {
+            if (segment.Length == 0 || segment == ".")
+                continue;
+
+            if (segment == "..")
+            {
+                if (segments.Count > 0)
+                    segments.RemoveAt(segments.Count - 1);
+            }
+            else
+            {
+                segments.Add(segment);
+            }
+        }
+
+        return "/" + string.Join('/', segments);
+    }
+
+    /// <summary>
     /// <paramref name="path"/> relative to <paramref name="parent"/>: empty when they are the same,
     /// null when it isn't inside. Both must be normalized.
     /// </summary>

@@ -816,8 +816,9 @@ public class KubernetesTerraformService : BaseTerraformService
     {
         if (_options.KubernetesJobs.UseHostVolume)
         {
-            var host = KubernetesJobVolumes.Normalize(_options.KubernetesJobs.HostVolumePath);
-            var path = KubernetesJobVolumes.Normalize(volume.HostPath?.Path);
+            // Spelled as the node would resolve it, so /mnt/data/./terraform is the same folder.
+            var host = KubernetesJobVolumes.Canonical(_options.KubernetesJobs.HostVolumePath);
+            var path = KubernetesJobVolumes.Canonical(volume.HostPath?.Path);
 
             return host is not null && path is not null &&
                 (KubernetesJobVolumes.Relative(host, path) is not null || KubernetesJobVolumes.Relative(path, host) is not null);
