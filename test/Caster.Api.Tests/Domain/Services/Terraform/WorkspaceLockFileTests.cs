@@ -53,7 +53,7 @@ public class WorkspaceLockFileTests : IDisposable
               echo "locked provider hashicorp/null 3.1.0 does not match configured version constraint 3.2.0; must use terraform init -upgrade to allow selection of new versions" >&2
               exit 1
             fi
-            if [ -n "$FAIL" ]; then echo "Error: Unsupported block type" >&2; exit 1; fi
+            if [ -n "$FAIL" ]; then echo "Error: $FAIL" >&2; exit 1; fi
             echo "# lock ${upgrade:+upgraded}" > .terraform.lock.hcl
             """.Replace("\r\n", "\n") + "\n");
 
@@ -150,7 +150,8 @@ public class WorkspaceLockFileTests : IDisposable
     public async Task Any_other_init_failure_is_not_retried_and_keeps_the_saved_lock_file()
     {
         _workspace.LockFile = "# saved lock\n";
-        _variables["FAIL"] = "1";
+        // Mentions -upgrade, as other errors can, without the lock file conflict.
+        _variables["FAIL"] = "Module not installed; run terraform init -upgrade";
         await Prepare();
 
         var result = await _sut.InitializeWorkspace(_workspace, null);

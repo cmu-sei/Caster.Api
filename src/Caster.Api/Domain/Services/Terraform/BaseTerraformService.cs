@@ -40,7 +40,7 @@ public abstract class BaseTerraformService : ITerraformService
 
             // A provider version constraint changed since the lock file was saved. Terraform
             // asks for -upgrade, which picks versions afresh as a run without a lock file did.
-            if (result.IsError && savedLockFileInPlace && result.Output?.Contains("-upgrade", StringComparison.Ordinal) == true)
+            if (result.IsError && savedLockFileInPlace && IsLockedVersionConflict(result.Output))
             {
                 var message = "The saved dependency lock file doesn't match the configuration's provider versions. Running terraform init -upgrade.";
                 outputHandler?.Invoke(message);
@@ -93,6 +93,16 @@ public abstract class BaseTerraformService : ITerraformService
 
         return await this.Run(workspace, args, outputHandler);
     }
+
+    /// <summary>
+    /// Terraform's answer when the lock file pins a provider version the configuration no longer allows:
+    /// "locked provider ... does not match configured version constraint ...; must use terraform init
+    /// -upgrade to allow selection of new versions".
+    /// </summary>
+    public static bool IsLockedVersionConflict(string output) =>
+        output is not null &&
+        output.Contains("does not match configured version constraint", StringComparison.Ordinal) &&
+        output.Contains("terraform init -upgrade", StringComparison.Ordinal);
 
     private static string ReadLockFile(string path) =>
         System.IO.File.Exists(path) ? System.IO.File.ReadAllText(path) : null;
