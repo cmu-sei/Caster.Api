@@ -183,8 +183,31 @@ public class KubernetesJobSpecTests
     {
         var container = Container(Service(), script: PlanJsonScripts.PlanThenShow);
 
-        Assert.Equal(["/bin/sh", "-c", PlanJsonScripts.PlanThenShow, "terraform"], container.Command);
+        Assert.Equal(["/bin/sh", "-c", PlanJsonScripts.Render(PlanJsonScripts.PlanThenShow), "terraform"], container.Command);
+        Assert.Contains("'terraform' \"$@\"", container.Command[2]);
         Assert.Equal(["plan", "-out=plan"], container.Args);
+    }
+
+    [Fact]
+    public void A_script_runs_terraform_through_the_templates_own_command()
+    {
+        var template = new V1Job
+        {
+            Spec = new V1JobSpec
+            {
+                Template = new V1PodTemplateSpec
+                {
+                    Spec = new V1PodSpec { Containers = [new V1Container { Command = ["/entrypoint.sh"] }] },
+                },
+            },
+        };
+
+        var container = Container(Service(), template, PlanJsonScripts.PlanThenShow);
+
+        Assert.Equal("/bin/sh", container.Command[0]);
+        Assert.Contains("'/entrypoint.sh' \"$@\"", container.Command[2]);
+        Assert.Contains("'/entrypoint.sh' show -json plan", container.Command[2]);
+        Assert.DoesNotContain(PlanJsonScripts.TerraformCommand, container.Command[2]);
     }
 
     [Fact]

@@ -53,7 +53,10 @@ public class PlanJsonScriptsTests : IDisposable
 
     private string PlanJson => Path.Combine(_work, PlanJsonScripts.FileName);
 
-    private async Task<(int ExitCode, string Log)> Run(string script, string[] args, params (string Name, string Value)[] env)
+    private Task<(int ExitCode, string Log)> Run(string script, string[] args, params (string Name, string Value)[] env) =>
+        Run(script, null, args, env);
+
+    private async Task<(int ExitCode, string Log)> Run(string script, string[] command, string[] args, params (string Name, string Value)[] env)
     {
         var start = new ProcessStartInfo("/bin/sh")
         {
@@ -63,7 +66,7 @@ public class PlanJsonScriptsTests : IDisposable
         };
 
         // The arguments a job's container gets: Command, then Args.
-        foreach (var arg in new[] { "-c", script, "terraform" })
+        foreach (var arg in new[] { "-c", PlanJsonScripts.Render(script, command), "terraform" })
             start.ArgumentList.Add(arg);
         foreach (var arg in args)
             start.ArgumentList.Add(arg);
@@ -113,6 +116,29 @@ public class PlanJsonScriptsTests : IDisposable
         Assert.False(System.IO.File.Exists(PlanJson));
         Assert.False(System.IO.File.Exists(PlanJson + ".tmp"));
         Assert.DoesNotContain("show failed", log);
+    }
+
+    /// <summary>
+    /// A job template's own command, such as a wrapper that sets up certificates before running terraform,
+    /// still runs for both the plan and the show, quoted so its path can hold spaces and quotes.
+    /// </summary>
+    [Fact]
+    public async Task A_template_command_runs_terraform_for_the_plan_and_the_show()
+    {
+        var wrapper = Path.Combine(_bin, "it's a wrapper.sh");
+        var calls = Path.Combine(_root, "wrapped");
+        System.IO.File.WriteAllText(wrapper, $"#!/bin/sh\necho \"$1\" >> '{calls}'\nexec terraform \"$@\"\n");
+        if (!OperatingSystem.IsWindows())
+        {
+            System.IO.File.SetUnixFileMode(wrapper, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        var (exitCode, log) = await Run(PlanJsonScripts.PlanThenShow, [wrapper], ["plan", "-out=plan"]);
+
+        Assert.Equal(0, exitCode);
+        Assert.DoesNotContain(Secret, log);
+        Assert.Contains(Secret, await System.IO.File.ReadAllTextAsync(PlanJson, TestContext.Current.CancellationToken));
+        Assert.Equal(["plan", "show"], await System.IO.File.ReadAllLinesAsync(calls, TestContext.Current.CancellationToken));
     }
 
     [Fact]

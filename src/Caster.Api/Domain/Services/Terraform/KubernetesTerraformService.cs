@@ -885,10 +885,11 @@ public class KubernetesTerraformService : BaseTerraformService
         container.Image = GetImage(workspace);
         container.Args = argumentList?.ToArray();
 
-        // A script runs in place of the image's terraform entrypoint, with the arguments as "$@".
-        // They stay the container's Args, so a reattach still compares the command.
+        // A script runs in place of the container's command, with the arguments as "$@", and calls that
+        // command (the template's, or the image's terraform) where it runs Terraform. The arguments stay
+        // the container's Args, so a reattach still compares the command.
         if (shellScript is not null)
-            container.Command = ["/bin/sh", "-c", shellScript, "terraform"];
+            container.Command = ["/bin/sh", "-c", PlanJsonScripts.Render(shellScript, container.Command?.ToList()), "terraform"];
 
         container.WorkingDir = KubernetesJobVolumes.WorkingDirectory(_options.KubernetesJobs, workspace.Id);
         container.VolumeMounts = container.VolumeMounts.MergeBy(volumeMounts, m => m.Name);

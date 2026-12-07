@@ -357,17 +357,33 @@ public static class PlanJsonScripts
 {
     public const string FileName = "plan.json";
 
+    /// <summary>Where a script runs Terraform: the job's own command, filled in by <see cref="Render"/>.</summary>
+    public const string TerraformCommand = "__TERRAFORM__";
+
     /// <summary>
     /// Runs the plan, then, if it succeeded, writes its JSON. The plan's exit code is the job's: a
     /// failed show only leaves no file. Its errors go to /dev/null, as they are not the plan's output.
     /// </summary>
     public const string PlanThenShow =
         "rm -f plan.json plan.json.tmp\n" +
-        "terraform \"$@\" || exit $?\n" +
-        "if terraform show -json plan > plan.json.tmp 2> /dev/null; then mv plan.json.tmp plan.json; else rm -f plan.json.tmp; fi\n";
+        "__TERRAFORM__ \"$@\" || exit $?\n" +
+        "if __TERRAFORM__ show -json plan > plan.json.tmp 2> /dev/null; then mv plan.json.tmp plan.json; else rm -f plan.json.tmp; fi\n";
 
     /// <summary>Runs <c>terraform show -json plan</c>, given as the arguments, into the file.</summary>
     public const string Show =
         "rm -f plan.json plan.json.tmp\n" +
-        "if terraform \"$@\" > plan.json.tmp; then mv plan.json.tmp plan.json; else code=$?; rm -f plan.json.tmp; exit $code; fi\n";
+        "if __TERRAFORM__ \"$@\" > plan.json.tmp; then mv plan.json.tmp plan.json; else code=$?; rm -f plan.json.tmp; exit $code; fi\n";
+
+    /// <summary>
+    /// <paramref name="script"/> running Terraform as <paramref name="command"/>, each word quoted for the
+    /// shell: a job template's own entrypoint, such as a wrapper that installs certificates and then runs
+    /// terraform with its arguments, or <c>terraform</c> when there is none.
+    /// </summary>
+    public static string Render(string script, IReadOnlyList<string> command = null)
+    {
+        var words = command is { Count: > 0 } ? command : ["terraform"];
+        return script.Replace(TerraformCommand, string.Join(' ', words.Select(Quote)), StringComparison.Ordinal);
+    }
+
+    private static string Quote(string word) => $"'{word.Replace("'", "'\\''", StringComparison.Ordinal)}'";
 }
