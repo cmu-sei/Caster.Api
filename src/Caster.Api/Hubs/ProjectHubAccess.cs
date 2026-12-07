@@ -73,10 +73,10 @@ public class ProjectHubConnections(PermissionChangeCounter changes = null)
         }
     }
 
-    /// <summary>Notes that a change that can reach any project or admin page was just made.</summary>
     /// <summary>Notes that one user's access just changed, so permissions cached before it aren't used.</summary>
     public void UserAccessChanged() => changes?.Changed();
 
+    /// <summary>Notes that a change that can reach any project or admin page was just made.</summary>
     public void AccessChangedEverywhere()
     {
         Interlocked.Exchange(ref _allChanged, DateTime.UtcNow.Ticks);
@@ -305,8 +305,12 @@ public class ProjectHubAccess(
     /// </summary>
     private TimeSpan FreshWindow => TimeSpan.FromSeconds(2 * Math.Max(claimsOptions.CacheExpirationSeconds, 0));
 
-    /// <param name="projectId">The project the group belongs to, so a change to that project's access re-checks it. Null for the admin pages' and user groups' groups.</param>
-    /// <param name="joined">Runs under the connection's lock once it is in the group, for what must change with it.</param>
+    /// <summary>
+    /// Adds the connection to <c>group</c> if <c>check</c> allows it now. <c>projectId</c> is the project
+    /// the group belongs to, so a change to that project's access re-checks it (null for the admin pages'
+    /// and user groups' groups); <c>joined</c> runs under the connection's lock once it is in the group, for
+    /// what must change with it.
+    /// </summary>
     public async Task JoinAsync(HubCallerContext context, IGroupManager groups, string group, HubSubscription subscription, HubAccessCheck check, Guid? projectId, Func<Task> joined = null)
     {
         var connection = connections.For(context);
