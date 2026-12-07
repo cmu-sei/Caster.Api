@@ -71,6 +71,10 @@ public class ProjectHubConnections
         [.. _connections.Values.Where(x => userIds.Contains(x.UserId))];
 
     public IReadOnlyList<HubConnectionAccess> All() => [.. _connections.Values];
+
+    /// <summary>The connections holding a group or stream of one of <paramref name="projectIds"/>.</summary>
+    public IReadOnlyList<HubConnectionAccess> InProjects(IReadOnlySet<Guid> projectIds) =>
+        [.. _connections.Values.Where(x => x.ProjectIds().Any(projectIds.Contains))];
 }
 
 /// <summary>One connection's subscriptions. Changed only under <see cref="Lock"/>, so a join and a re-check can't interleave.</summary>
@@ -82,9 +86,14 @@ public sealed class HubConnectionAccess(HubCallerContext context)
 
     public SemaphoreSlim Lock { get; } = new(1, 1);
 
-    internal Dictionary<string, (HubSubscription Subscription, HubAccessCheck Check)> Groups { get; } = new(StringComparer.Ordinal);
+    /// <summary>Each group joined, with the check that let it in and the project it belongs to, if any.</summary>
+    internal ConcurrentDictionary<string, (HubSubscription Subscription, HubAccessCheck Check, Guid? ProjectId)> Groups { get; } = new(StringComparer.Ordinal);
 
     internal ConcurrentDictionary<HubOutputStream, byte> Streams { get; } = new();
+
+    internal IEnumerable<Guid> ProjectIds() =>
+        Groups.Values.Select(x => x.ProjectId).Concat(Streams.Keys.Select(x => x.ProjectId))
+            .Where(x => x.HasValue).Select(x => x.Value);
 
     internal void CancelStreams()
     {
@@ -101,16 +110,18 @@ public sealed class HubOutputStream : IDisposable
     private readonly HubConnectionAccess _connection;
     private readonly CancellationTokenSource _cancellation;
 
-    internal HubOutputStream(HubConnectionAccess connection, HubSubscription subscription, HubAccessCheck check, CancellationToken streamToken)
+    internal HubOutputStream(HubConnectionAccess connection, HubSubscription subscription, HubAccessCheck check, Guid? projectId, CancellationToken streamToken)
     {
         _connection = connection;
         Subscription = subscription;
         Check = check;
+        ProjectId = projectId;
         _cancellation = CancellationTokenSource.CreateLinkedTokenSource(streamToken);
     }
 
     public HubSubscription Subscription { get; }
     internal HubAccessCheck Check { get; }
+    internal Guid? ProjectId { get; }
 
     public CancellationToken Token => _cancellation.Token;
 
@@ -198,8 +209,9 @@ public class ProjectHubAccess(
     IProjectPresenceTracker presence,
     ILogger<ProjectHubAccess> logger)
 {
+    /// <param name="projectId">The project the group belongs to, so a change to that project's access re-checks it. Null for the admin pages' and user groups' groups.</param>
     /// <param name="joined">Runs under the connection's lock once it is in the group, for what must change with it.</param>
-    public async Task JoinAsync(HubCallerContext context, IGroupManager groups, string group, HubSubscription subscription, HubAccessCheck check, Func<Task> joined = null)
+    public async Task JoinAsync(HubCallerContext context, IGroupManager groups, string group, HubSubscription subscription, HubAccessCheck check, Guid? projectId, Func<Task> joined = null)
     {
         var connection = connections.For(context);
         var cancellationToken = context.ConnectionAborted;
@@ -217,7 +229,7 @@ public class ProjectHubAccess(
                 throw new ForbiddenException();
 
             await groups.AddToGroupAsync(context.ConnectionId, group, cancellationToken);
-            connection.Groups[group] = (subscription, check);
+            connection.Groups[group] = (subscription, check, projectId);
 
             if (joined is not null)
                 await joined();
@@ -243,7 +255,7 @@ public class ProjectHubAccess(
         try
         {
             await groups.RemoveFromGroupAsync(context.ConnectionId, group);
-            connection.Groups.Remove(group);
+            connection.Groups.TryRemove(group, out _);
         }
         finally
         {
@@ -252,7 +264,7 @@ public class ProjectHubAccess(
     }
 
     /// <summary>Starts an output stream if the user may read it now. Dispose it when the stream ends.</summary>
-    public async Task<HubOutputStream> OpenStreamAsync(HubCallerContext context, HubSubscription subscription, HubAccessCheck check, CancellationToken streamToken)
+    public async Task<HubOutputStream> OpenStreamAsync(HubCallerContext context, HubSubscription subscription, HubAccessCheck check, Guid? projectId, CancellationToken streamToken)
     {
         var connection = connections.For(context);
 
@@ -262,7 +274,7 @@ public class ProjectHubAccess(
             if (!await check(authorization, await refresher.RefreshAsync(context, bypassCache: false), streamToken))
                 throw new ForbiddenException();
 
-            return new HubOutputStream(null, subscription, check, streamToken);
+            return new HubOutputStream(null, subscription, check, projectId, streamToken);
         }
 
         await connection.Lock.WaitAsync(streamToken);
@@ -274,7 +286,7 @@ public class ProjectHubAccess(
             if (!await check(authorization, user, streamToken))
                 throw new ForbiddenException();
 
-            var stream = new HubOutputStream(connection, subscription, check, streamToken);
+            var stream = new HubOutputStream(connection, subscription, check, projectId, streamToken);
             connection.Streams[stream] = 0;
             return stream;
         }
@@ -298,8 +310,19 @@ public class ProjectHubAccess(
     }
 
     /// <summary>
-    /// <see cref="RevalidateUsersAsync"/> for every connection, for a change whose users can't be listed: those
-    /// holding a group or role through their token have no membership rows.
+    /// <see cref="RevalidateUsersAsync"/> for the connections holding something of <paramref name="projectIds"/>,
+    /// for a change to who may see those projects. It finds users who hold a group through their token, who
+    /// have no membership rows.
+    /// </summary>
+    public Task RevalidateProjectsAsync(IEnumerable<Guid> projectIds)
+    {
+        var ids = projectIds.ToHashSet();
+        return ids.Count == 0 ? Task.CompletedTask : RevalidateAsync(connections.InProjects(ids));
+    }
+
+    /// <summary>
+    /// <see cref="RevalidateUsersAsync"/> for every connection, for a change whose users and projects can't be
+    /// listed, such as renaming a group or a role a token can match by name.
     /// </summary>
     public Task RevalidateAllAsync() => RevalidateAsync(connections.All());
 
@@ -317,12 +340,12 @@ public class ProjectHubAccess(
             {
                 var user = await refresher.RefreshAsync(connection.Context, bypassCache: true);
 
-                foreach (var (group, (subscription, check)) in connection.Groups.ToList())
+                foreach (var (group, (subscription, check, _)) in connection.Groups.ToList())
                 {
                     if (!await Allowed(check, user, connection, cancellationToken))
                     {
                         await lifetimeManager.RemoveFromGroupAsync(connection.ConnectionId, group, cancellationToken);
-                        connection.Groups.Remove(group);
+                        connection.Groups.TryRemove(group, out _);
                         revoked.Add(subscription);
                     }
                 }
@@ -341,10 +364,10 @@ public class ProjectHubAccess(
                 // Without fresh permissions nothing can be kept: end every subscription.
                 logger.LogError(ex, "Could not re-check the hub subscriptions of connection {ConnectionId}; ending them.", connection.ConnectionId);
 
-                foreach (var (group, (subscription, _)) in connection.Groups.ToList())
+                foreach (var (group, (subscription, _, _)) in connection.Groups.ToList())
                 {
                     await lifetimeManager.RemoveFromGroupAsync(connection.ConnectionId, group, cancellationToken);
-                    connection.Groups.Remove(group);
+                    connection.Groups.TryRemove(group, out _);
                     revoked.Add(subscription);
                 }
 

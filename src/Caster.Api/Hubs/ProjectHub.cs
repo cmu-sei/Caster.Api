@@ -73,8 +73,12 @@ public class ProjectHub : Hub
     private static HubAccessCheck SystemCheck(params SystemPermission[] system) =>
         (authorization, user, ct) => authorization.Authorize(user, system, ct);
 
-    private Task Join(string group, HubSubscription subscription, HubAccessCheck check) =>
-        _access.JoinAsync(Context, Groups, group, subscription, check);
+    private Task Join(string group, HubSubscription subscription, HubAccessCheck check, Guid? projectId = null) =>
+        _access.JoinAsync(Context, Groups, group, subscription, check, projectId);
+
+    // The project a subscription belongs to, so a change to who may see that project re-checks it.
+
+    private Task<Guid?> ProjectOf(IQueryable<Guid?> projectIds) => projectIds.FirstOrDefaultAsync(Context.ConnectionAborted);
 
     private Task Leave(string group) => _access.LeaveAsync(Context, Groups, group);
 
@@ -93,7 +97,7 @@ public class ProjectHub : Hub
         // Joined under the connection's lock with the group, so a re-check of the user's access that
         // takes the project away also takes them out of its presence.
         await _access.JoinAsync(Context, Groups, projectId.ToString(), new(HubSubscription.Project, projectId),
-            ProjectCheck<Project>(projectId, [SystemPermission.ViewProjects], [ProjectPermission.ViewProject]),
+            ProjectCheck<Project>(projectId, [SystemPermission.ViewProjects], [ProjectPermission.ViewProject]), projectId,
             async () => change = _presence.Join(projectId, Context.ConnectionId, await GetPresentUser()));
 
         // The connection can have closed while this was waiting. Its disconnect has then already looked for
@@ -127,7 +131,7 @@ public class ProjectHub : Hub
 
     public Task JoinProjectAdmin(Guid projectId) =>
         Join(ProjectHubMethods.GetProjectAdminGroup(projectId), new(HubSubscription.ProjectAdmin, projectId),
-            ProjectCheck<Project>(projectId, [SystemPermission.ViewProjects], [ProjectPermission.ManageProject]));
+            ProjectCheck<Project>(projectId, [SystemPermission.ViewProjects], [ProjectPermission.ManageProject]), projectId);
 
     public Task LeaveProjectAdmin(Guid projectId) => Leave(ProjectHubMethods.GetProjectAdminGroup(projectId));
 
@@ -137,15 +141,17 @@ public class ProjectHub : Hub
 
     public Task LeaveGroup(Guid groupId) => Leave(groupId.ToString());
 
-    public Task JoinWorkspace(Guid workspaceId) =>
-        Join(workspaceId.ToString(), new(HubSubscription.Workspace, workspaceId),
-            ProjectCheck<Workspace>(workspaceId, [SystemPermission.ViewProjects], [ProjectPermission.ViewProject]));
+    public async Task JoinWorkspace(Guid workspaceId) =>
+        await Join(workspaceId.ToString(), new(HubSubscription.Workspace, workspaceId),
+            ProjectCheck<Workspace>(workspaceId, [SystemPermission.ViewProjects], [ProjectPermission.ViewProject]),
+            await ProjectOf(_db.Workspaces.Where(x => x.Id == workspaceId).Select(x => (Guid?)x.Directory.ProjectId)));
 
     public Task LeaveWorkspace(Guid workspaceId) => Leave(workspaceId.ToString());
 
-    public Task JoinDesign(Guid designId) =>
-        Join(designId.ToString(), new(HubSubscription.Design, designId),
-            ProjectCheck<Design>(designId, [SystemPermission.ViewProjects], [ProjectPermission.ViewProject]));
+    public async Task JoinDesign(Guid designId) =>
+        await Join(designId.ToString(), new(HubSubscription.Design, designId),
+            ProjectCheck<Design>(designId, [SystemPermission.ViewProjects], [ProjectPermission.ViewProject]),
+            await ProjectOf(_db.Designs.Where(x => x.Id == designId).Select(x => (Guid?)x.Directory.ProjectId)));
 
     public Task LeaveDesign(Guid designId) => Leave(designId.ToString());
 
@@ -302,7 +308,11 @@ public class ProjectHub : Hub
     private async IAsyncEnumerable<string> StreamOutput(Guid id, OutputType type, HubSubscription subscription, HubAccessCheck check,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        using var stream = await _access.OpenStreamAsync(Context, subscription, check, cancellationToken);
+        var projectId = type == OutputType.Plan
+            ? await ProjectOf(_db.Plans.Where(x => x.Id == id).Select(x => (Guid?)x.Run.Workspace.Directory.ProjectId))
+            : await ProjectOf(_db.Applies.Where(x => x.Id == id).Select(x => (Guid?)x.Run.Workspace.Directory.ProjectId));
+
+        using var stream = await _access.OpenStreamAsync(Context, subscription, check, projectId, cancellationToken);
 
         await foreach (var output in this.GetOutput(id, type, stream.Token))
         {

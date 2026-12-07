@@ -2,30 +2,35 @@
 // Released under a MIT (SEI)-style license. See LICENSE.md in the project root for license information.
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Caster.Api.Data;
 using Caster.Api.Domain.Models;
 using Crucible.Common.EntityEvents.Events;
 using MediatR;
+using Microsoft.EntityFrameworkCore;
 
 namespace Caster.Api.Hubs;
 
 /// <summary>
-/// Re-checks the hub subscriptions of the users a change may have taken permissions from, so a user removed
-/// from a project, a project group or a user group, or given a lesser role, stops receiving what they may no
-/// longer see. Changes that only add permissions need nothing: the next join checks them.
+/// Re-checks the hub subscriptions a change may have taken away, so a user removed from a project, a project
+/// group or a user group, or given a lesser role, stops receiving what they may no longer see. Changes that
+/// only add permissions need nothing: the next join checks them.
 /// </summary>
 /// <remarks>
-/// A change that reaches users through a group, or through a role or group name an identity provider's token
-/// can match, re-checks every connection: members who hold the group or role through their token have no rows
-/// to find them by. These changes are made by administrators, so they are rare.
+/// A change to who may see a project re-checks the connections holding something of that project, whoever
+/// they are: users who hold a group through their identity provider's token have no rows to find them by. A
+/// change to a user group's name or a system role, which a token can match by name and which can reach any
+/// project or admin page, re-checks every connection; only system administrators can make those.
 /// </remarks>
-public class ProjectHubAccessEventHandler(ProjectHubAccess access, ProjectHubConnections connections) :
+public class ProjectHubAccessEventHandler(ProjectHubAccess access, ProjectHubConnections connections, CasterContext dbContext) :
     INotificationHandler<EntityUpdated<ProjectMembership>>,
     INotificationHandler<EntityDeleted<ProjectMembership>>,
     INotificationHandler<EntityUpdated<ProjectGroupMembership>>,
     INotificationHandler<EntityDeleted<ProjectGroupMembership>>,
+    INotificationHandler<EntityUpdated<Project>>,
     INotificationHandler<EntityUpdated<GroupMembership>>,
     INotificationHandler<EntityDeleted<GroupMembership>>,
     INotificationHandler<EntityUpdated<Group>>,
@@ -36,16 +41,22 @@ public class ProjectHubAccessEventHandler(ProjectHubAccess access, ProjectHubCon
     INotificationHandler<EntityDeleted<SystemRole>>
 {
     public Task Handle(EntityUpdated<ProjectMembership> notification, CancellationToken cancellationToken) =>
-        Members(notification.Entity.UserId, notification.Entity.GroupId);
+        Projects([notification.Entity.ProjectId]);
 
     public Task Handle(EntityDeleted<ProjectMembership> notification, CancellationToken cancellationToken) =>
-        Members(notification.Entity.UserId, notification.Entity.GroupId);
+        Projects([notification.Entity.ProjectId]);
 
     public Task Handle(EntityUpdated<ProjectGroupMembership> notification, CancellationToken cancellationToken) =>
-        Members(notification.Entity.UserId, notification.Entity.GroupId);
+        ProjectGroup(notification.Entity.ProjectGroupId);
 
     public Task Handle(EntityDeleted<ProjectGroupMembership> notification, CancellationToken cancellationToken) =>
-        Members(notification.Entity.UserId, notification.Entity.GroupId);
+        ProjectGroup(notification.Entity.ProjectGroupId);
+
+    /// <summary>A project moved out of, or between, project groups loses the old group's members.</summary>
+    public Task Handle(EntityUpdated<Project> notification, CancellationToken cancellationToken) =>
+        notification.ModifiedProperties.Contains(nameof(Project.ProjectGroupId))
+            ? Projects([notification.Entity.Id])
+            : Task.CompletedTask;
 
     public Task Handle(EntityUpdated<GroupMembership> notification, CancellationToken cancellationToken) =>
         Users(notification.Entity.UserId);
@@ -57,7 +68,7 @@ public class ProjectHubAccessEventHandler(ProjectHubAccess access, ProjectHubCon
     public Task Handle(EntityUpdated<Group> notification, CancellationToken cancellationToken) =>
         notification.ModifiedProperties.Contains(nameof(Group.Name)) ? All() : Task.CompletedTask;
 
-    /// <summary>The group's memberships went with it, by cascade, so its members can't be listed any more.</summary>
+    /// <summary>The group's memberships went with it, by cascade, so its members and projects can't be listed any more.</summary>
     public Task Handle(EntityDeleted<Group> notification, CancellationToken cancellationToken) => All();
 
     public Task Handle(EntityUpdated<User> notification, CancellationToken cancellationToken) =>
@@ -79,8 +90,25 @@ public class ProjectHubAccessEventHandler(ProjectHubAccess access, ProjectHubCon
 
     public Task Handle(EntityDeleted<SystemRole> notification, CancellationToken cancellationToken) => All();
 
-    private Task Members(Guid? userId, Guid? groupId) =>
-        groupId.HasValue ? All() : userId.HasValue ? Users(userId.Value) : Task.CompletedTask;
+    /// <summary>
+    /// The group's projects as they are now. A group being deleted has already let its projects go; each of
+    /// them is re-checked through its own update.
+    /// </summary>
+    private async Task ProjectGroup(Guid projectGroupId)
+    {
+        if (connections.IsEmpty)
+            return;
+
+        var projectIds = await dbContext.Projects
+            .Where(x => x.ProjectGroupId == projectGroupId)
+            .Select(x => x.Id)
+            .ToListAsync(CancellationToken.None);
+
+        await Projects(projectIds);
+    }
+
+    private Task Projects(IEnumerable<Guid> projectIds) =>
+        connections.IsEmpty ? Task.CompletedTask : access.RevalidateProjectsAsync(projectIds);
 
     private Task Users(Guid userId) =>
         connections.IsEmpty ? Task.CompletedTask : access.RevalidateUsersAsync([userId]);

@@ -11,6 +11,7 @@ using Caster.Api.Domain.Models;
 using Caster.Api.Hubs;
 using Caster.Api.Infrastructure.Exceptions;
 using Caster.Api.Tests.Support;
+using Crucible.Common.EntityEvents.Events;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.Logging;
 
@@ -98,7 +99,7 @@ public class ProjectHubAccessTests(DatabaseFixture fixture) : DatabaseTestBase(f
     {
         var (access, harness) = Connect(new ClaimsPrincipalBuilder());
         await access.JoinAsync(harness.Context, harness.Groups, "group", new HubSubscription(HubSubscription.Project, Guid.Empty),
-            (_, user, _) => user == harness.User ? Task.FromResult(true) : throw new InvalidOperationException("database is down"));
+            (_, user, _) => user == harness.User ? Task.FromResult(true) : throw new InvalidOperationException("database is down"), null);
         _principals.Now[harness.UserId] = new ClaimsPrincipalBuilder().WithUserId(harness.UserId).Build();
 
         await access.RevalidateUsersAsync([harness.UserId]);
@@ -113,7 +114,7 @@ public class ProjectHubAccessTests(DatabaseFixture fixture) : DatabaseTestBase(f
         await Seed(project);
         var (access, harness) = Connect(new ClaimsPrincipalBuilder().WithProject(project.Id, ProjectPermission.ViewProject));
         using var stream = await access.OpenStreamAsync(harness.Context, new HubSubscription(HubSubscription.PlanOutput, project.Id),
-            (authorization, user, ct) => authorization.Authorize<Project>(user, project.Id, [SystemPermission.ViewProjects], [ProjectPermission.ViewProject], ct), Ct);
+            (authorization, user, ct) => authorization.Authorize<Project>(user, project.Id, [SystemPermission.ViewProjects], [ProjectPermission.ViewProject], ct), project.Id, Ct);
         _principals.Now[harness.UserId] = new ClaimsPrincipalBuilder().WithUserId(harness.UserId).Build();
 
         await access.RevalidateUsersAsync([harness.UserId]);
@@ -123,37 +124,55 @@ public class ProjectHubAccessTests(DatabaseFixture fixture) : DatabaseTestBase(f
     }
 
     /// <summary>
-    /// A user who holds a group through their token has no membership rows, so a change made through a group
-    /// re-checks every connection rather than looking the group's members up.
+    /// A user who holds a group through their token has no membership rows, so a change to who may see a
+    /// project re-checks every connection holding something of it, and a rename of a group or role a token
+    /// can match re-checks every connection.
     /// </summary>
     [Theory]
     [InlineData("project membership")]
     [InlineData("project group membership")]
+    [InlineData("project leaves its group")]
     [InlineData("group rename")]
     [InlineData("role rename")]
-    public async Task A_change_through_a_group_or_a_name_re_checks_users_with_no_rows(string change)
+    public async Task A_change_re_checks_users_with_no_rows(string change)
     {
+        var group = new ProjectGroup { Id = Guid.NewGuid(), Name = $"group-{Guid.NewGuid()}" };
         var project = TestData.Project();
-        await Seed(project);
+        project.ProjectGroupId = group.Id;
+        await Seed(group, project);
         var (access, harness) = Connect(new ClaimsPrincipalBuilder().WithProject(project.Id, ProjectPermission.ViewProject));
         await Join(access, harness, project.Id);
         _principals.Now[harness.UserId] = new ClaimsPrincipalBuilder().WithUserId(harness.UserId).Build();
-        var handler = new ProjectHubAccessEventHandler(access, _connections);
-        var groupId = Guid.NewGuid();
+        var handler = new ProjectHubAccessEventHandler(access, _connections, Db);
 
         await (change switch
         {
-            "project membership" => handler.Handle(new Crucible.Common.EntityEvents.Events.EntityDeleted<ProjectMembership>(
-                new ProjectMembership { ProjectId = project.Id, GroupId = groupId }), Ct),
-            "project group membership" => handler.Handle(new Crucible.Common.EntityEvents.Events.EntityDeleted<ProjectGroupMembership>(
-                new ProjectGroupMembership { GroupId = groupId }), Ct),
-            "group rename" => handler.Handle(new Crucible.Common.EntityEvents.Events.EntityUpdated<Group>(
-                new Group { Id = groupId, Name = "renamed" }, [nameof(Group.Name)]), Ct),
-            _ => handler.Handle(new Crucible.Common.EntityEvents.Events.EntityUpdated<SystemRole>(
-                new SystemRole { Name = "renamed" }, [nameof(SystemRole.Name)]), Ct),
+            "project membership" => handler.Handle(new EntityDeleted<ProjectMembership>(
+                new ProjectMembership { ProjectId = project.Id, GroupId = Guid.NewGuid() }), Ct),
+            "project group membership" => handler.Handle(new EntityDeleted<ProjectGroupMembership>(
+                new ProjectGroupMembership { ProjectGroupId = group.Id, GroupId = Guid.NewGuid() }), Ct),
+            "project leaves its group" => handler.Handle(new EntityUpdated<Project>(project, [nameof(Project.ProjectGroupId)]), Ct),
+            "group rename" => handler.Handle(new EntityUpdated<Group>(new Group { Id = Guid.NewGuid(), Name = "renamed" }, [nameof(Group.Name)]), Ct),
+            _ => handler.Handle(new EntityUpdated<SystemRole>(new SystemRole { Name = "renamed" }, [nameof(SystemRole.Name)]), Ct),
         });
 
         await _lifetime.Received(1).RemoveFromGroupAsync(HubHarness.ConnectionId, project.Id.ToString(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task A_change_to_another_projects_access_re_checks_nothing()
+    {
+        var project = TestData.Project();
+        var other = TestData.Project();
+        await Seed(project, other);
+        var (access, harness) = Connect(new ClaimsPrincipalBuilder().WithProject(project.Id, ProjectPermission.ViewProject));
+        await Join(access, harness, project.Id);
+        _principals.Now[harness.UserId] = new ClaimsPrincipalBuilder().WithUserId(harness.UserId).Build();
+        var handler = new ProjectHubAccessEventHandler(access, _connections, Db);
+
+        await handler.Handle(new EntityDeleted<ProjectMembership>(new ProjectMembership { ProjectId = other.Id, GroupId = Guid.NewGuid() }), Ct);
+
+        await _lifetime.DidNotReceive().RemoveFromGroupAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -165,7 +184,7 @@ public class ProjectHubAccessTests(DatabaseFixture fixture) : DatabaseTestBase(f
         _connections.Remove(HubHarness.ConnectionId);
 
         await Assert.ThrowsAsync<ForbiddenException>(() => access.OpenStreamAsync(harness.Context, new HubSubscription(HubSubscription.PlanOutput, project.Id),
-            (authorization, user, ct) => authorization.Authorize<Project>(user, project.Id, [SystemPermission.ViewProjects], [ProjectPermission.ViewProject], ct), Ct));
+            (authorization, user, ct) => authorization.Authorize<Project>(user, project.Id, [SystemPermission.ViewProjects], [ProjectPermission.ViewProject], ct), project.Id, Ct));
     }
 
     [Fact]
@@ -194,7 +213,7 @@ public class ProjectHubAccessTests(DatabaseFixture fixture) : DatabaseTestBase(f
 
     private static Task Join(ProjectHubAccess access, HubHarness harness, Guid projectId) =>
         access.JoinAsync(harness.Context, harness.Groups, projectId.ToString(), new HubSubscription(HubSubscription.Project, projectId),
-            (authorization, user, ct) => authorization.Authorize<Project>(user, projectId, [SystemPermission.ViewProjects], [ProjectPermission.ViewProject], ct));
+            (authorization, user, ct) => authorization.Authorize<Project>(user, projectId, [SystemPermission.ViewProjects], [ProjectPermission.ViewProject], ct), projectId);
 
     /// <summary>Each user's permissions "now": the connection's own until a test takes them away.</summary>
     private sealed class Principals : IHubPrincipalRefresher

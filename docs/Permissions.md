@@ -68,7 +68,7 @@ Each join or stream is checked with the user's permissions at that moment, not t
 * a user removed from a group, or their group role changed, and a group renamed or deleted;
 * a user's system role changed, a user deleted, and a system role's permissions or name changed or the role deleted.
 
-A change that reaches users through a group, or through a group or role name an identity provider's token can match (`ClaimsTransformation:UseGroupsFromIdP`, `UseRolesFromIdP`), re-checks every connection, since users who hold the group or role through their token have no membership rows to find them by. The re-check runs to the end even if the request that made the change is cancelled.
+A change to who may see a project (one of its memberships, a membership of its project group, or the project moving out of its group) re-checks every connection holding something of that project, whoever its user is: users who hold a group through their identity provider's token (`ClaimsTransformation:UseGroupsFromIdP`) have no membership rows to find them by. Renaming or deleting a group, or changing a system role, which a token can match by name (`UseRolesFromIdP`) and which can reach any project or admin page, re-checks every connection; only system administrators can make those changes. The re-check runs to the end even if the request that made the change is cancelled.
 
 A project role whose permissions are edited is not re-checked: its holders keep their cached permissions until they expire, on connections and requests alike.
 
