@@ -89,9 +89,11 @@ public class AddProject
             }, cancellationToken);
 
             // After the commit: a member's request inside the transaction would read the old
-            // groups and cache them again. The old group's members lose the project.
-            var members = await cache.ClearMembers(dbContext, touched, cancellationToken);
-            await hubAccess.RevalidateUsersAsync(members, cancellationToken);
+            // groups and cache them again.
+            await cache.ClearMembers(dbContext, touched, cancellationToken);
+
+            // The old group's members lose the project, including those in it through a token group.
+            await hubAccess.RevalidateAllAsync();
 
             return view;
         }
@@ -127,8 +129,8 @@ public class RemoveProject
 
             project.ProjectGroupId = null;
             await dbContext.SaveChangesAsync(cancellationToken);
-            var members = await cache.ClearMembers(dbContext, [request.ProjectGroupId], cancellationToken);
-            await hubAccess.RevalidateUsersAsync(members, cancellationToken);
+            await cache.ClearMembers(dbContext, [request.ProjectGroupId], cancellationToken);
+            await hubAccess.RevalidateAllAsync();
 
             return await dbContext.GetView(request.ProjectGroupId, access, cancellationToken);
         }

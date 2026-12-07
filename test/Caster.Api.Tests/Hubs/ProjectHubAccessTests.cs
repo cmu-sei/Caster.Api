@@ -36,7 +36,7 @@ public class ProjectHubAccessTests(DatabaseFixture fixture) : DatabaseTestBase(f
         var (access, harness) = Connect(new ClaimsPrincipalBuilder().WithProject(project.Id, ProjectPermission.ViewProject));
         await Join(access, harness, project.Id);
 
-        await access.RevalidateUsersAsync([harness.UserId], Ct);
+        await access.RevalidateUsersAsync([harness.UserId]);
 
         await _lifetime.DidNotReceive().RemoveFromGroupAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
         await _lifetime.DidNotReceive().SendConnectionAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<object[]>(), Arg.Any<CancellationToken>());
@@ -51,7 +51,7 @@ public class ProjectHubAccessTests(DatabaseFixture fixture) : DatabaseTestBase(f
         await Join(access, harness, project.Id);
         _principals.Now[harness.UserId] = new ClaimsPrincipalBuilder().WithUserId(harness.UserId).Build();
 
-        await access.RevalidateUsersAsync([harness.UserId], Ct);
+        await access.RevalidateUsersAsync([harness.UserId]);
 
         await _lifetime.Received(1).RemoveFromGroupAsync(HubHarness.ConnectionId, project.Id.ToString(), Arg.Any<CancellationToken>());
         await _lifetime.Received(1).SendConnectionAsync(HubHarness.ConnectionId, ProjectHubMethods.SubscriptionsRevoked,
@@ -69,7 +69,7 @@ public class ProjectHubAccessTests(DatabaseFixture fixture) : DatabaseTestBase(f
         await Join(access, harness, project.Id);
         _principals.Now[harness.UserId] = new ClaimsPrincipalBuilder().WithUserId(harness.UserId).Build();
 
-        await access.RevalidateUsersAsync([Guid.NewGuid()], Ct);
+        await access.RevalidateUsersAsync([Guid.NewGuid()]);
 
         await _lifetime.DidNotReceive().RemoveFromGroupAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
     }
@@ -88,7 +88,7 @@ public class ProjectHubAccessTests(DatabaseFixture fixture) : DatabaseTestBase(f
         _principals.Now[harness.UserId] = new ClaimsPrincipalBuilder().WithUserId(harness.UserId).Build();
         _principals.Now[other.UserId] = new ClaimsPrincipalBuilder().WithUserId(other.UserId).Build();
 
-        await access.RevalidateUsersAsync([harness.UserId, other.UserId], Ct);
+        await access.RevalidateUsersAsync([harness.UserId, other.UserId]);
 
         await _lifetime.DidNotReceive().RemoveFromGroupAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
     }
@@ -101,7 +101,7 @@ public class ProjectHubAccessTests(DatabaseFixture fixture) : DatabaseTestBase(f
             (_, user, _) => user == harness.User ? Task.FromResult(true) : throw new InvalidOperationException("database is down"));
         _principals.Now[harness.UserId] = new ClaimsPrincipalBuilder().WithUserId(harness.UserId).Build();
 
-        await access.RevalidateUsersAsync([harness.UserId], Ct);
+        await access.RevalidateUsersAsync([harness.UserId]);
 
         await _lifetime.Received(1).RemoveFromGroupAsync(HubHarness.ConnectionId, "group", Arg.Any<CancellationToken>());
     }
@@ -116,16 +116,76 @@ public class ProjectHubAccessTests(DatabaseFixture fixture) : DatabaseTestBase(f
             (authorization, user, ct) => authorization.Authorize<Project>(user, project.Id, [SystemPermission.ViewProjects], [ProjectPermission.ViewProject], ct), Ct);
         _principals.Now[harness.UserId] = new ClaimsPrincipalBuilder().WithUserId(harness.UserId).Build();
 
-        await access.RevalidateUsersAsync([harness.UserId], Ct);
+        await access.RevalidateUsersAsync([harness.UserId]);
 
         Assert.True(stream.Revoked);
         Assert.True(stream.Token.IsCancellationRequested);
+    }
+
+    /// <summary>
+    /// A user who holds a group through their token has no membership rows, so a change made through a group
+    /// re-checks every connection rather than looking the group's members up.
+    /// </summary>
+    [Theory]
+    [InlineData("project membership")]
+    [InlineData("project group membership")]
+    [InlineData("group rename")]
+    [InlineData("role rename")]
+    public async Task A_change_through_a_group_or_a_name_re_checks_users_with_no_rows(string change)
+    {
+        var project = TestData.Project();
+        await Seed(project);
+        var (access, harness) = Connect(new ClaimsPrincipalBuilder().WithProject(project.Id, ProjectPermission.ViewProject));
+        await Join(access, harness, project.Id);
+        _principals.Now[harness.UserId] = new ClaimsPrincipalBuilder().WithUserId(harness.UserId).Build();
+        var handler = new ProjectHubAccessEventHandler(access, _connections);
+        var groupId = Guid.NewGuid();
+
+        await (change switch
+        {
+            "project membership" => handler.Handle(new Crucible.Common.EntityEvents.Events.EntityDeleted<ProjectMembership>(
+                new ProjectMembership { ProjectId = project.Id, GroupId = groupId }), Ct),
+            "project group membership" => handler.Handle(new Crucible.Common.EntityEvents.Events.EntityDeleted<ProjectGroupMembership>(
+                new ProjectGroupMembership { GroupId = groupId }), Ct),
+            "group rename" => handler.Handle(new Crucible.Common.EntityEvents.Events.EntityUpdated<Group>(
+                new Group { Id = groupId, Name = "renamed" }, [nameof(Group.Name)]), Ct),
+            _ => handler.Handle(new Crucible.Common.EntityEvents.Events.EntityUpdated<SystemRole>(
+                new SystemRole { Name = "renamed" }, [nameof(SystemRole.Name)]), Ct),
+        });
+
+        await _lifetime.Received(1).RemoveFromGroupAsync(HubHarness.ConnectionId, project.Id.ToString(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task A_stream_on_a_closed_connection_is_still_checked()
+    {
+        var project = TestData.Project();
+        await Seed(project);
+        var (access, harness) = Connect(new ClaimsPrincipalBuilder());
+        _connections.Remove(HubHarness.ConnectionId);
+
+        await Assert.ThrowsAsync<ForbiddenException>(() => access.OpenStreamAsync(harness.Context, new HubSubscription(HubSubscription.PlanOutput, project.Id),
+            (authorization, user, ct) => authorization.Authorize<Project>(user, project.Id, [SystemPermission.ViewProjects], [ProjectPermission.ViewProject], ct), Ct));
+    }
+
+    [Fact]
+    public async Task A_call_after_the_connection_closed_does_not_record_it_again()
+    {
+        var project = TestData.Project();
+        await Seed(project);
+        var (access, harness) = Connect(new ClaimsPrincipalBuilder().WithProject(project.Id, ProjectPermission.ViewProject));
+        _connections.Remove(HubHarness.ConnectionId);
+
+        await Join(access, harness, project.Id);
+
+        Assert.Empty(_connections.All());
     }
 
     private (ProjectHubAccess Access, HubHarness Harness) Connect(ClaimsPrincipalBuilder principal, string connectionId = HubHarness.ConnectionId)
     {
         var user = principal.Build();
         var harness = new HubHarness(principal.UserId, user, connectionId);
+        _connections.Add(harness.Context);
         var access = new ProjectHubAccess(_connections, _principals, AuthorizationHarness.CreateCasterAuthorizationService(Db, user),
             _lifetime, _presence, Substitute.For<ILogger<ProjectHubAccess>>());
 

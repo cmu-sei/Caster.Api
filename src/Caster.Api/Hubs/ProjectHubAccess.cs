@@ -49,14 +49,15 @@ public class ProjectHubConnections
 
     public bool IsEmpty => _connections.IsEmpty;
 
-    /// <summary>The connection's record, made on first use. Null for a connection that has already closed, so it isn't kept.</summary>
-    public HubConnectionAccess For(HubCallerContext context)
-    {
-        if (context.ConnectionAborted.IsCancellationRequested)
-            return null;
+    /// <summary>Records a connection as it opens. Only this adds one, so a call that outlives the connection can't bring it back.</summary>
+    public HubConnectionAccess Add(HubCallerContext context) =>
+        _connections.GetOrAdd(context.ConnectionId, _ => new HubConnectionAccess(context));
 
-        return _connections.GetOrAdd(context.ConnectionId, _ => new HubConnectionAccess(context));
-    }
+    /// <summary>The connection's record, or null once it has closed.</summary>
+    public HubConnectionAccess For(HubCallerContext context) =>
+        !context.ConnectionAborted.IsCancellationRequested && _connections.TryGetValue(context.ConnectionId, out var connection)
+            ? connection
+            : null;
 
     public void Remove(string connectionId)
     {
@@ -255,8 +256,12 @@ public class ProjectHubAccess(
     {
         var connection = connections.For(context);
 
+        // A closed connection still has its check: only the tracking is skipped.
         if (connection is null)
         {
+            if (!await check(authorization, await refresher.RefreshAsync(context, bypassCache: false), streamToken))
+                throw new ForbiddenException();
+
             return new HubOutputStream(null, subscription, check, streamToken);
         }
 
@@ -283,20 +288,25 @@ public class ProjectHubAccess(
     /// Checks every subscription of <paramref name="userIds"/>' connections again, with permissions read
     /// fresh from the database, and ends those they may no longer hold: the connection leaves the group, a
     /// stream ends with an error, and the client is sent <see cref="ProjectHubMethods.SubscriptionsRevoked"/>.
-    /// Only this API instance's connections are known.
+    /// Only this API instance's connections are known. It runs to the end even if the request that made the
+    /// change is cancelled: stopping partway would leave the rest of the users with what they lost.
     /// </summary>
-    public Task RevalidateUsersAsync(IEnumerable<Guid> userIds, CancellationToken cancellationToken)
+    public Task RevalidateUsersAsync(IEnumerable<Guid> userIds)
     {
         var ids = userIds.ToHashSet();
-        return ids.Count == 0 ? Task.CompletedTask : RevalidateAsync(connections.OfUsers(ids), cancellationToken);
+        return ids.Count == 0 ? Task.CompletedTask : RevalidateAsync(connections.OfUsers(ids));
     }
 
-    /// <summary><see cref="RevalidateUsersAsync"/> for every connection, for a change whose users can't be listed.</summary>
-    public Task RevalidateAllAsync(CancellationToken cancellationToken) =>
-        RevalidateAsync(connections.All(), cancellationToken);
+    /// <summary>
+    /// <see cref="RevalidateUsersAsync"/> for every connection, for a change whose users can't be listed: those
+    /// holding a group or role through their token have no membership rows.
+    /// </summary>
+    public Task RevalidateAllAsync() => RevalidateAsync(connections.All());
 
-    private async Task RevalidateAsync(IReadOnlyList<HubConnectionAccess> targets, CancellationToken cancellationToken)
+    private async Task RevalidateAsync(IReadOnlyList<HubConnectionAccess> targets)
     {
+        var cancellationToken = CancellationToken.None;
+
         foreach (var connection in targets)
         {
             var revoked = new List<HubSubscription>();

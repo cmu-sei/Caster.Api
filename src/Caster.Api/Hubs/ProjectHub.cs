@@ -48,7 +48,7 @@ public class ProjectHub : Hub
 
     public override async Task OnConnectedAsync()
     {
-        _connections.For(Context);
+        _connections.Add(Context);
         await base.OnConnectedAsync();
     }
 

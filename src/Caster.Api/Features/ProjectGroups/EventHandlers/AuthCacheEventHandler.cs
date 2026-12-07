@@ -22,27 +22,24 @@ namespace Caster.Api.Features.ProjectGroups.EventHandlers;
 /// </summary>
 public static class ProjectGroupAuthCache
 {
-    /// <summary>
-    /// Forgets the cached permissions of everyone holding a membership of <paramref name="groupIds"/>,
-    /// and returns who they are.
-    /// </summary>
-    public static async Task<IReadOnlyCollection<Guid>> ClearMembers(this IMemoryCache cache, CasterContext dbContext, IReadOnlyCollection<Guid> groupIds, CancellationToken cancellationToken)
+    /// <summary>Forgets the cached permissions of everyone holding a membership of <paramref name="groupIds"/>.</summary>
+    public static async Task ClearMembers(this IMemoryCache cache, CasterContext dbContext, IReadOnlyCollection<Guid> groupIds, CancellationToken cancellationToken)
     {
         if (groupIds.Count == 0)
-            return [];
+            return;
 
         var memberships = await dbContext.ProjectGroupMemberships
             .Where(x => groupIds.Contains(x.ProjectGroupId))
             .Select(x => new { x.UserId, x.GroupId })
             .ToListAsync(cancellationToken);
 
-        return await cache.ClearMembers(dbContext,
+        await cache.ClearMembers(dbContext,
             memberships.Where(x => x.UserId.HasValue).Select(x => x.UserId.Value),
             memberships.Where(x => x.GroupId.HasValue).Select(x => x.GroupId.Value),
             cancellationToken);
     }
 
-    internal static async Task<IReadOnlyCollection<Guid>> ClearMembers(this IMemoryCache cache, CasterContext dbContext, IEnumerable<Guid> userIds, IEnumerable<Guid> userGroupIds, CancellationToken cancellationToken)
+    internal static async Task ClearMembers(this IMemoryCache cache, CasterContext dbContext, IEnumerable<Guid> userIds, IEnumerable<Guid> userGroupIds, CancellationToken cancellationToken)
     {
         var groupIds = userGroupIds.Distinct().ToList();
         var viaGroups = groupIds.Count == 0
@@ -52,14 +49,10 @@ public static class ProjectGroupAuthCache
                 .Select(x => x.UserId)
                 .ToListAsync(cancellationToken);
 
-        var cleared = userIds.Concat(viaGroups).Distinct().ToList();
-
-        foreach (var userId in cleared)
+        foreach (var userId in userIds.Concat(viaGroups).Distinct())
         {
             cache.Remove(userId);
         }
-
-        return cleared;
     }
 }
 

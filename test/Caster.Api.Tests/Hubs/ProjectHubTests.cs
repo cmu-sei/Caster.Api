@@ -489,6 +489,7 @@ public class ProjectHubTests(DatabaseFixture fixture) : DatabaseTestBase(fixture
         var harness = new HubHarness(principal.UserId, user);
         var presence = new ProjectPresenceTracker();
         var connections = new ProjectHubConnections();
+        connections.Add(harness.Context);
         var access = new ProjectHubAccess(
             connections,
             new ConnectionPrincipal(),

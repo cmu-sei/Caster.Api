@@ -384,6 +384,7 @@ public class ProjectHubPresenceTests(DatabaseFixture fixture) : DatabaseTestBase
         ClaimsPrincipal user = principal.Build();
         var harness = new HubHarness(principal.UserId, user, connectionId ?? Guid.NewGuid().ToString());
 
+        _connections.Add(harness.Context);
         var access = new ProjectHubAccess(
             _connections,
             new ConnectionPrincipal(),
