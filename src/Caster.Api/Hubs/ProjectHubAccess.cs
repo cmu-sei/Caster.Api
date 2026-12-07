@@ -12,6 +12,7 @@ using Caster.Api.Domain.Services;
 using Caster.Api.Infrastructure.Authorization;
 using Caster.Api.Infrastructure.Exceptions;
 using Caster.Api.Infrastructure.Extensions;
+using Caster.Api.Infrastructure.Options;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.Caching.Memory;
@@ -46,6 +47,38 @@ public sealed record HubSubscription(string Kind, Guid? Id)
 public class ProjectHubConnections
 {
     private readonly ConcurrentDictionary<string, HubConnectionAccess> _connections = new(StringComparer.Ordinal);
+
+    // When access to each project, or to everything, last changed, in UTC ticks.
+    private readonly ConcurrentDictionary<Guid, long> _projectChanged = new();
+    private long _allChanged;
+
+    /// <summary>Notes that who may see <paramref name="projectIds"/> just changed. Call before choosing whom to re-check.</summary>
+    public void AccessChanged(IReadOnlySet<Guid> projectIds)
+    {
+        var now = DateTime.UtcNow.Ticks;
+
+        foreach (var projectId in projectIds)
+            _projectChanged[projectId] = now;
+
+        // Forget changes old enough that no cached permissions can predate them.
+        foreach (var (projectId, ticks) in _projectChanged)
+        {
+            if (now - ticks > TimeSpan.TicksPerDay)
+                _projectChanged.TryRemove(projectId, out _);
+        }
+    }
+
+    /// <summary>Notes that a change that can reach any project or admin page was just made.</summary>
+    public void AccessChangedEverywhere() => Interlocked.Exchange(ref _allChanged, DateTime.UtcNow.Ticks);
+
+    /// <summary>Whether access to <paramref name="projectId"/>, or to everything, changed within <paramref name="window"/>.</summary>
+    public bool ChangedWithin(Guid? projectId, TimeSpan window)
+    {
+        var since = DateTime.UtcNow.Ticks - window.Ticks;
+
+        return Interlocked.Read(ref _allChanged) >= since ||
+            (projectId is { } id && _projectChanged.TryGetValue(id, out var ticks) && ticks >= since);
+    }
 
     public bool IsEmpty => _connections.IsEmpty;
 
@@ -91,9 +124,30 @@ public sealed class HubConnectionAccess(HubCallerContext context)
 
     internal ConcurrentDictionary<HubOutputStream, byte> Streams { get; } = new();
 
+    /// <summary>
+    /// The projects of joins and streams being opened, counted from before their permissions are read until
+    /// they are recorded, so a re-check of the project chosen meanwhile includes this connection.
+    /// </summary>
+    internal ConcurrentDictionary<Guid, int> Pending { get; } = new();
+
     internal IEnumerable<Guid> ProjectIds() =>
         Groups.Values.Select(x => x.ProjectId).Concat(Streams.Keys.Select(x => x.ProjectId))
-            .Where(x => x.HasValue).Select(x => x.Value);
+            .Where(x => x.HasValue).Select(x => x.Value)
+            .Concat(Pending.Where(x => x.Value > 0).Select(x => x.Key));
+
+    internal IDisposable Opening(Guid? projectId)
+    {
+        if (projectId is not { } id)
+            return null;
+
+        Pending.AddOrUpdate(id, 1, (_, n) => n + 1);
+        return new Closing(() => Pending.AddOrUpdate(id, 0, (_, n) => n - 1));
+    }
+
+    private sealed class Closing(Action close) : IDisposable
+    {
+        public void Dispose() => close();
+    }
 
     internal void CancelStreams()
     {
@@ -207,8 +261,18 @@ public class ProjectHubAccess(
     ICasterAuthorizationService authorization,
     HubLifetimeManager<ProjectHub> lifetimeManager,
     IProjectPresenceTracker presence,
+    ClaimsTransformationOptions claimsOptions,
     ILogger<ProjectHubAccess> logger)
 {
+    /// <summary>
+    /// Whether opening a subscription of <paramref name="projectId"/> must read permissions afresh: access to
+    /// it changed recently enough that a user's cached permissions may predate the change. Users who hold a
+    /// group through their token have no rows, so their cache isn't cleared by the change itself.
+    /// </summary>
+    private bool MustReadFresh(Guid? projectId) =>
+        claimsOptions.EnableCaching &&
+        connections.ChangedWithin(projectId, TimeSpan.FromSeconds(Math.Max(claimsOptions.CacheExpirationSeconds, 0)));
+
     /// <param name="projectId">The project the group belongs to, so a change to that project's access re-checks it. Null for the admin pages' and user groups' groups.</param>
     /// <param name="joined">Runs under the connection's lock once it is in the group, for what must change with it.</param>
     public async Task JoinAsync(HubCallerContext context, IGroupManager groups, string group, HubSubscription subscription, HubAccessCheck check, Guid? projectId, Func<Task> joined = null)
@@ -219,11 +283,12 @@ public class ProjectHubAccess(
         if (connection is null)
             return;
 
+        using var opening = connection.Opening(projectId);
         await connection.Lock.WaitAsync(cancellationToken);
 
         try
         {
-            var user = await refresher.RefreshAsync(context, bypassCache: false);
+            var user = await refresher.RefreshAsync(context, bypassCache: MustReadFresh(projectId));
 
             if (!await check(authorization, user, cancellationToken))
                 throw new ForbiddenException();
@@ -271,17 +336,18 @@ public class ProjectHubAccess(
         // A closed connection still has its check: only the tracking is skipped.
         if (connection is null)
         {
-            if (!await check(authorization, await refresher.RefreshAsync(context, bypassCache: false), streamToken))
+            if (!await check(authorization, await refresher.RefreshAsync(context, bypassCache: MustReadFresh(projectId)), streamToken))
                 throw new ForbiddenException();
 
             return new HubOutputStream(null, subscription, check, projectId, streamToken);
         }
 
+        using var opening = connection.Opening(projectId);
         await connection.Lock.WaitAsync(streamToken);
 
         try
         {
-            var user = await refresher.RefreshAsync(context, bypassCache: false);
+            var user = await refresher.RefreshAsync(context, bypassCache: MustReadFresh(projectId));
 
             if (!await check(authorization, user, streamToken))
                 throw new ForbiddenException();
@@ -317,14 +383,25 @@ public class ProjectHubAccess(
     public Task RevalidateProjectsAsync(IEnumerable<Guid> projectIds)
     {
         var ids = projectIds.ToHashSet();
-        return ids.Count == 0 ? Task.CompletedTask : RevalidateAsync(connections.InProjects(ids));
+
+        if (ids.Count == 0)
+            return Task.CompletedTask;
+
+        // Noted first: a join that starts after this reads fresh permissions, and one already started is
+        // pending, so it is among the connections chosen next.
+        connections.AccessChanged(ids);
+        return RevalidateAsync(connections.InProjects(ids));
     }
 
     /// <summary>
     /// <see cref="RevalidateUsersAsync"/> for every connection, for a change whose users and projects can't be
     /// listed, such as renaming a group or a role a token can match by name.
     /// </summary>
-    public Task RevalidateAllAsync() => RevalidateAsync(connections.All());
+    public Task RevalidateAllAsync()
+    {
+        connections.AccessChangedEverywhere();
+        return RevalidateAsync(connections.All());
+    }
 
     private async Task RevalidateAsync(IReadOnlyList<HubConnectionAccess> targets)
     {

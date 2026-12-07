@@ -496,6 +496,7 @@ public class ProjectHubTests(DatabaseFixture fixture) : DatabaseTestBase(fixture
             AuthorizationHarness.CreateCasterAuthorizationService(Db, user),
             Substitute.For<HubLifetimeManager<ProjectHub>>(),
             presence,
+            new Caster.Api.Infrastructure.Options.ClaimsTransformationOptions(),
             NullLogger<ProjectHubAccess>.Instance);
         var hub = harness.Attach(new ProjectHub(new OutputService(), Db, access, connections, presence, NullLogger<ProjectHub>.Instance));
 

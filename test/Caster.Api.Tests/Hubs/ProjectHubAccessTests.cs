@@ -28,6 +28,7 @@ public class ProjectHubAccessTests(DatabaseFixture fixture) : DatabaseTestBase(f
     private readonly HubLifetimeManager<ProjectHub> _lifetime = Substitute.For<HubLifetimeManager<ProjectHub>>();
     private readonly Principals _principals = new();
     private readonly ProjectPresenceTracker _presence = new();
+    private readonly Caster.Api.Infrastructure.Options.ClaimsTransformationOptions _claimsOptions = new() { EnableCaching = true, CacheExpirationSeconds = 60 };
 
     [Fact]
     public async Task A_subscription_still_allowed_is_kept()
@@ -175,6 +176,52 @@ public class ProjectHubAccessTests(DatabaseFixture fixture) : DatabaseTestBase(f
         await _lifetime.DidNotReceive().RemoveFromGroupAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
     }
 
+    /// <summary>
+    /// A join that read its permissions just before access was removed, and records its subscription after
+    /// the re-check chose its connections, is still re-checked: it was pending for the project meanwhile.
+    /// </summary>
+    [Fact]
+    public async Task A_join_being_opened_when_access_changes_is_re_checked()
+    {
+        var project = TestData.Project();
+        await Seed(project);
+        var (access, harness) = Connect(new ClaimsPrincipalBuilder().WithProject(project.Id, ProjectPermission.ViewProject));
+        var gate = new TaskCompletionSource();
+        _principals.Gate = gate.Task;
+
+        var join = Join(access, harness, project.Id);
+        _principals.Gate = null;
+        _principals.Now[harness.UserId] = new ClaimsPrincipalBuilder().WithUserId(harness.UserId).Build();
+        var revalidation = access.RevalidateProjectsAsync([project.Id]);
+        gate.SetResult();
+        await join;
+        await revalidation;
+
+        await _lifetime.Received(1).RemoveFromGroupAsync(HubHarness.ConnectionId, project.Id.ToString(), Arg.Any<CancellationToken>());
+    }
+
+    /// <summary>
+    /// A user who holds a group through their token keeps cached permissions after the group loses a project,
+    /// as nothing clears their cache. A join of that project within the cache's lifetime reads permissions
+    /// afresh, even when no connection was open at the change; a join of another project uses the cache.
+    /// </summary>
+    [Fact]
+    public async Task A_join_soon_after_a_change_to_its_project_reads_fresh_permissions()
+    {
+        var project = TestData.Project();
+        var other = TestData.Project();
+        await Seed(project, other);
+        var handler = new ProjectHubAccessEventHandler(CreateAccess(new ClaimsPrincipalBuilder()), _connections, Db);
+
+        await handler.Handle(new EntityDeleted<ProjectMembership>(new ProjectMembership { ProjectId = project.Id, GroupId = Guid.NewGuid() }), Ct);
+        var (access, harness) = Connect(new ClaimsPrincipalBuilder().WithProject(project.Id, ProjectPermission.ViewProject).WithProject(other.Id, ProjectPermission.ViewProject));
+        await Join(access, harness, other.Id);
+        _principals.Now[harness.UserId] = new ClaimsPrincipalBuilder().WithUserId(harness.UserId).Build();
+
+        await Assert.ThrowsAsync<ForbiddenException>(() => Join(access, harness, project.Id));
+        Assert.Equal([false, true], _principals.Bypassed);
+    }
+
     [Fact]
     public async Task A_stream_on_a_closed_connection_is_still_checked()
     {
@@ -200,13 +247,17 @@ public class ProjectHubAccessTests(DatabaseFixture fixture) : DatabaseTestBase(f
         Assert.Empty(_connections.All());
     }
 
+    private ProjectHubAccess CreateAccess(ClaimsPrincipalBuilder principal) =>
+        new(_connections, _principals, AuthorizationHarness.CreateCasterAuthorizationService(Db, principal.Build()),
+            _lifetime, _presence, _claimsOptions, Substitute.For<ILogger<ProjectHubAccess>>());
+
     private (ProjectHubAccess Access, HubHarness Harness) Connect(ClaimsPrincipalBuilder principal, string connectionId = HubHarness.ConnectionId)
     {
         var user = principal.Build();
         var harness = new HubHarness(principal.UserId, user, connectionId);
         _connections.Add(harness.Context);
         var access = new ProjectHubAccess(_connections, _principals, AuthorizationHarness.CreateCasterAuthorizationService(Db, user),
-            _lifetime, _presence, Substitute.For<ILogger<ProjectHubAccess>>());
+            _lifetime, _presence, _claimsOptions, Substitute.For<ILogger<ProjectHubAccess>>());
 
         return (access, harness);
     }
@@ -215,15 +266,31 @@ public class ProjectHubAccessTests(DatabaseFixture fixture) : DatabaseTestBase(f
         access.JoinAsync(harness.Context, harness.Groups, projectId.ToString(), new HubSubscription(HubSubscription.Project, projectId),
             (authorization, user, ct) => authorization.Authorize<Project>(user, projectId, [SystemPermission.ViewProjects], [ProjectPermission.ViewProject], ct), projectId);
 
-    /// <summary>Each user's permissions "now": the connection's own until a test takes them away.</summary>
+    /// <summary>
+    /// Each user's permissions "now": the connection's own until a test takes them away. A refresh that
+    /// doesn't bypass the cache while <see cref="Gate"/> is set waits for it, then answers with the
+    /// connection's own, as permissions read just before a change would.
+    /// </summary>
     private sealed class Principals : IHubPrincipalRefresher
     {
         public Dictionary<Guid, ClaimsPrincipal> Now { get; } = [];
 
-        public Task<ClaimsPrincipal> RefreshAsync(HubCallerContext context, bool bypassCache)
+        public Task Gate { get; set; }
+
+        public List<bool> Bypassed { get; } = [];
+
+        public async Task<ClaimsPrincipal> RefreshAsync(HubCallerContext context, bool bypassCache)
         {
+            Bypassed.Add(bypassCache);
+
+            if (!bypassCache && Gate is { } gate)
+            {
+                await gate;
+                return context.User;
+            }
+
             var userId = Guid.Parse(context.User.FindFirst("sub").Value);
-            return Task.FromResult(Now.TryGetValue(userId, out var now) ? now : context.User);
+            return Now.TryGetValue(userId, out var now) ? now : context.User;
         }
     }
 }

@@ -96,9 +96,6 @@ public class ProjectHubAccessEventHandler(ProjectHubAccess access, ProjectHubCon
     /// </summary>
     private async Task ProjectGroup(Guid projectGroupId)
     {
-        if (connections.IsEmpty)
-            return;
-
         var projectIds = await dbContext.Projects
             .Where(x => x.ProjectGroupId == projectGroupId)
             .Select(x => x.Id)
@@ -107,12 +104,13 @@ public class ProjectHubAccessEventHandler(ProjectHubAccess access, ProjectHubCon
         await Projects(projectIds);
     }
 
-    private Task Projects(IEnumerable<Guid> projectIds) =>
-        connections.IsEmpty ? Task.CompletedTask : access.RevalidateProjectsAsync(projectIds);
+    // Projects and All always run, even with no connection open: they note the change, so a connection
+    // opened soon after reads fresh permissions rather than ones cached before it.
+
+    private Task Projects(IEnumerable<Guid> projectIds) => access.RevalidateProjectsAsync(projectIds);
 
     private Task Users(Guid userId) =>
         connections.IsEmpty ? Task.CompletedTask : access.RevalidateUsersAsync([userId]);
 
-    private Task All() =>
-        connections.IsEmpty ? Task.CompletedTask : access.RevalidateAllAsync();
+    private Task All() => access.RevalidateAllAsync();
 }
