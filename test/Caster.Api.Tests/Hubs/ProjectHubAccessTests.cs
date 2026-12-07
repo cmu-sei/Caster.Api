@@ -223,6 +223,19 @@ public class ProjectHubAccessTests(DatabaseFixture fixture) : DatabaseTestBase(f
     }
 
     [Fact]
+    public async Task Refused_joins_leave_nothing_pending()
+    {
+        var (access, harness) = Connect(new ClaimsPrincipalBuilder());
+
+        for (var i = 0; i < 5; i++)
+        {
+            await Assert.ThrowsAsync<ForbiddenException>(() => Join(access, harness, Guid.NewGuid()));
+        }
+
+        Assert.Empty(_connections.For(harness.Context).PendingProjects);
+    }
+
+    [Fact]
     public async Task A_stream_on_a_closed_connection_is_still_checked()
     {
         var project = TestData.Project();

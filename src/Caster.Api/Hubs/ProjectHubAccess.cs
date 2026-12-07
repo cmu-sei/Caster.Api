@@ -52,19 +52,22 @@ public class ProjectHubConnections
     private readonly ConcurrentDictionary<Guid, long> _projectChanged = new();
     private long _allChanged;
 
-    /// <summary>Notes that who may see <paramref name="projectIds"/> just changed. Call before choosing whom to re-check.</summary>
-    public void AccessChanged(IReadOnlySet<Guid> projectIds)
+    /// <summary>
+    /// Notes that who may see <paramref name="projectIds"/> just changed. Call before choosing whom to
+    /// re-check. Changes older than <paramref name="keep"/> are forgotten.
+    /// </summary>
+    public void AccessChanged(IReadOnlySet<Guid> projectIds, TimeSpan keep)
     {
         var now = DateTime.UtcNow.Ticks;
 
         foreach (var projectId in projectIds)
             _projectChanged[projectId] = now;
 
-        // Forget changes old enough that no cached permissions can predate them.
-        foreach (var (projectId, ticks) in _projectChanged)
+        // Only an entry still holding the time read here is removed, so a change noted meanwhile stays.
+        foreach (var entry in _projectChanged)
         {
-            if (now - ticks > TimeSpan.TicksPerDay)
-                _projectChanged.TryRemove(projectId, out _);
+            if (now - entry.Value > keep.Ticks)
+                _projectChanged.TryRemove(entry);
         }
     }
 
@@ -130,10 +133,19 @@ public sealed class HubConnectionAccess(HubCallerContext context)
     /// </summary>
     internal ConcurrentDictionary<Guid, int> Pending { get; } = new();
 
-    internal IEnumerable<Guid> ProjectIds() =>
-        Groups.Values.Select(x => x.ProjectId).Concat(Streams.Keys.Select(x => x.ProjectId))
-            .Where(x => x.HasValue).Select(x => x.Value)
-            .Concat(Pending.Where(x => x.Value > 0).Select(x => x.Key));
+    /// <summary>The projects of joins and streams being opened now. One no longer being opened is forgotten.</summary>
+    public IReadOnlyCollection<Guid> PendingProjects => [.. Pending.Keys];
+
+    internal IReadOnlyList<Guid> ProjectIds()
+    {
+        // Pending first: a join is recorded before it stops being pending, so reading the recorded ones
+        // second can't miss one that moved from one to the other in between.
+        var pending = Pending.Where(x => x.Value > 0).Select(x => x.Key).ToList();
+        var recorded = Groups.Values.Select(x => x.ProjectId).Concat(Streams.Keys.Select(x => x.ProjectId))
+            .Where(x => x.HasValue).Select(x => x.Value);
+
+        return [.. pending.Concat(recorded)];
+    }
 
     internal IDisposable Opening(Guid? projectId)
     {
@@ -141,7 +153,13 @@ public sealed class HubConnectionAccess(HubCallerContext context)
             return null;
 
         Pending.AddOrUpdate(id, 1, (_, n) => n + 1);
-        return new Closing(() => Pending.AddOrUpdate(id, 0, (_, n) => n - 1));
+
+        return new Closing(() =>
+        {
+            // Removed at zero, unless another join of the project has started meanwhile.
+            if (Pending.AddOrUpdate(id, 0, (_, n) => n - 1) <= 0)
+                Pending.TryRemove(KeyValuePair.Create(id, 0));
+        });
     }
 
     private sealed class Closing(Action close) : IDisposable
@@ -270,8 +288,13 @@ public class ProjectHubAccess(
     /// group through their token have no rows, so their cache isn't cleared by the change itself.
     /// </summary>
     private bool MustReadFresh(Guid? projectId) =>
-        claimsOptions.EnableCaching &&
-        connections.ChangedWithin(projectId, TimeSpan.FromSeconds(Math.Max(claimsOptions.CacheExpirationSeconds, 0)));
+        claimsOptions.EnableCaching && connections.ChangedWithin(projectId, FreshWindow);
+
+    /// <summary>
+    /// Twice the cache's lifetime: a cache entry expires that long after it is stored, which can be a
+    /// moment after the change it predates, if its permissions were read just before it.
+    /// </summary>
+    private TimeSpan FreshWindow => TimeSpan.FromSeconds(2 * Math.Max(claimsOptions.CacheExpirationSeconds, 0));
 
     /// <param name="projectId">The project the group belongs to, so a change to that project's access re-checks it. Null for the admin pages' and user groups' groups.</param>
     /// <param name="joined">Runs under the connection's lock once it is in the group, for what must change with it.</param>
@@ -389,7 +412,7 @@ public class ProjectHubAccess(
 
         // Noted first: a join that starts after this reads fresh permissions, and one already started is
         // pending, so it is among the connections chosen next.
-        connections.AccessChanged(ids);
+        connections.AccessChanged(ids, FreshWindow > TimeSpan.FromDays(1) ? FreshWindow : TimeSpan.FromDays(1));
         return RevalidateAsync(connections.InProjects(ids));
     }
 
