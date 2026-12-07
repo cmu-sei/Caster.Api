@@ -50,7 +50,7 @@ public class WorkspaceLockFileTests : IDisposable
             for a in "$@"; do [ "$a" = -upgrade ] && upgrade=1; done
             echo "$*" >> "$LOG"
             if [ -f .terraform.lock.hcl ] && [ -z "$upgrade" ] && [ -n "$CONFLICT" ]; then
-              echo "locked provider hashicorp/null 3.1.0 does not match configured version constraint 3.2.0; must use terraform init -upgrade to allow selection of new versions" >&2
+              printf 'locked provider registry.terraform.io/hashicorp/null 3.1.0 does not match\nconfigured version constraint 3.2.0; must use terraform init\n-upgrade to allow selection of new versions\n' >&2
               exit 1
             fi
             if [ -n "$FAIL" ]; then echo "Error: $FAIL" >&2; exit 1; fi
@@ -130,7 +130,7 @@ public class WorkspaceLockFileTests : IDisposable
         Assert.Equal(["init -input=false", "init -input=false -upgrade"], Inits);
         Assert.Equal("# lock upgraded\n", _workspace.LockFile);
         Assert.Contains(lines, x => x.Contains("terraform init -upgrade", StringComparison.Ordinal));
-        Assert.Contains("does not match configured version constraint", result.Output);
+        Assert.Contains("configured version constraint 3.2.0", result.Output);
     }
 
     [Fact]
@@ -159,5 +159,23 @@ public class WorkspaceLockFileTests : IDisposable
         Assert.True(result.IsError);
         Assert.Equal(["init -input=false"], Inits);
         Assert.Equal("# saved lock\n", _workspace.LockFile);
+    }
+
+    /// <summary>The conflict as Terraform prints it: wrapped at about 78 columns, and from 1.13 in a coloured box.</summary>
+    [Theory]
+    [InlineData("Error: Failed to query available provider packages\n\nCould not retrieve the list of available versions for provider\nhashicorp/null: locked provider registry.terraform.io/hashicorp/null 3.1.0\ndoes not match configured version constraint 3.2.0; must use terraform init\n-upgrade to allow selection of new versions\n")]
+    [InlineData("\u001b[31m╷\u001b[0m\u001b[0m\n\u001b[31m│\u001b[0m \u001b[0m\u001b[1m\u001b[31mError: \u001b[0m\u001b[0m\u001b[1mFailed to query available provider packages\u001b[0m\n\u001b[31m│\u001b[0m \u001b[0m\n\u001b[31m│\u001b[0m \u001b[0m\u001b[0mCould not retrieve the list of available versions for provider\n\u001b[31m│\u001b[0m \u001b[0mhashicorp/null: locked provider registry.terraform.io/hashicorp/null 3.1.0\n\u001b[31m│\u001b[0m \u001b[0mdoes not match configured version constraint 3.2.0; must use terraform\n\u001b[31m│\u001b[0m \u001b[0minit -upgrade to allow selection of new versions\n\u001b[31m╵\u001b[0m\u001b[0m\n")]
+    public void A_wrapped_lock_conflict_is_recognized(string output)
+    {
+        Assert.True(BaseTerraformService.IsLockedVersionConflict(output));
+    }
+
+    [Theory]
+    [InlineData("Error: Module not installed; run terraform init -upgrade")]
+    [InlineData("the cached package for registry.terraform.io/hashicorp/null 3.2.0 does not match any of the checksums recorded in the dependency lock file")]
+    [InlineData(null)]
+    public void Other_init_failures_are_not_a_lock_conflict(string output)
+    {
+        Assert.False(BaseTerraformService.IsLockedVersionConflict(output));
     }
 }

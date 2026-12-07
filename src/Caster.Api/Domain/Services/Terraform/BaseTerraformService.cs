@@ -12,7 +12,7 @@ using Caster.Api.Infrastructure.Options;
 
 namespace Caster.Api.Domain.Services.Terraform;
 
-public abstract class BaseTerraformService : ITerraformService
+public abstract partial class BaseTerraformService : ITerraformService
 {
     protected readonly TerraformOptions _options;
     private readonly ITerraformEnvironmentBuilder _environmentBuilder;
@@ -97,12 +97,24 @@ public abstract class BaseTerraformService : ITerraformService
     /// <summary>
     /// Terraform's answer when the lock file pins a provider version the configuration no longer allows:
     /// "locked provider ... does not match configured version constraint ...; must use terraform init
-    /// -upgrade to allow selection of new versions".
+    /// -upgrade to allow selection of new versions". Terraform wraps it across lines, and in a box of
+    /// <c>│</c> with colour codes, so those are taken out first.
     /// </summary>
-    public static bool IsLockedVersionConflict(string output) =>
-        output is not null &&
-        output.Contains("does not match configured version constraint", StringComparison.Ordinal) &&
-        output.Contains("terraform init -upgrade", StringComparison.Ordinal);
+    public static bool IsLockedVersionConflict(string output)
+    {
+        if (output is null)
+            return false;
+
+        var text = string.Join(' ', AnsiEscape().Replace(output, string.Empty)
+            .Replace('│', ' ')
+            .Split((char[])null, StringSplitOptions.RemoveEmptyEntries));
+
+        return text.Contains("does not match configured version constraint", StringComparison.Ordinal) &&
+            text.Contains("terraform init -upgrade", StringComparison.Ordinal);
+    }
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"\x1B\[[0-9;?]*[A-Za-z]")]
+    private static partial System.Text.RegularExpressions.Regex AnsiEscape();
 
     private static string ReadLockFile(string path) =>
         System.IO.File.Exists(path) ? System.IO.File.ReadAllText(path) : null;
