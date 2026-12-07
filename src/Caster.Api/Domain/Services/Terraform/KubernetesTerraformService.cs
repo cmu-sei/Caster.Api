@@ -770,6 +770,63 @@ public class KubernetesTerraformService : BaseTerraformService
 
     private string GetJobName(Workspace workspace) => $"{_appName}-{workspace.Id}";
 
+    /// <summary>
+    /// Takes out of a job template everything that would reach the shared Terraform storage other than the
+    /// primary container's own mounts: a template volume using the same claim or host path under another
+    /// name, and any other container's mount of the shared volume. Either would show every workspace.
+    /// </summary>
+    private void RemoveSharedStorageFromTemplate(V1Job job, V1Volume[] casterVolumes)
+    {
+        var podSpec = job.Spec.Template.Spec;
+        var shared = casterVolumes[0].Name;
+
+        var aliases = (podSpec.Volumes ?? [])
+            .Where(x => x.Name != shared && ReachesSharedStorage(x))
+            .Select(x => x.Name)
+            .ToHashSet(StringComparer.Ordinal);
+
+        if (aliases.Count > 0)
+        {
+            _logger.LogWarning("The job template's volumes {Volumes} use the shared Terraform storage, so they were left out of the job.", aliases);
+            podSpec.Volumes = [.. podSpec.Volumes.Where(x => !aliases.Contains(x.Name))];
+        }
+
+        var primary = podSpec.Containers[0];
+
+        foreach (var container in podSpec.Containers.Concat(podSpec.InitContainers ?? []))
+        {
+            if (container.VolumeMounts is null)
+                continue;
+
+            var removable = container == primary
+                ? aliases
+                : aliases.Append(shared).ToHashSet(StringComparer.Ordinal);
+
+            if (container.VolumeMounts.Any(x => removable.Contains(x.Name)))
+            {
+                if (container != primary)
+                    _logger.LogWarning("The job template's container {Container} mounted the shared Terraform storage, so the mount was left out of the job.", container.Name);
+
+                container.VolumeMounts = [.. container.VolumeMounts.Where(x => !removable.Contains(x.Name))];
+            }
+        }
+    }
+
+    private bool ReachesSharedStorage(V1Volume volume)
+    {
+        if (_options.KubernetesJobs.UseHostVolume)
+        {
+            var host = KubernetesJobVolumes.Normalize(_options.KubernetesJobs.HostVolumePath);
+            var path = KubernetesJobVolumes.Normalize(volume.HostPath?.Path);
+
+            return host is not null && path is not null &&
+                (KubernetesJobVolumes.Relative(host, path) is not null || KubernetesJobVolumes.Relative(path, host) is not null);
+        }
+
+        return volume.PersistentVolumeClaim?.ClaimName is { } claim &&
+            string.Equals(claim, _options.KubernetesJobs.PersistentVolumeClaimName, StringComparison.Ordinal);
+    }
+
     private V1Job GetJobTemplate()
     {
         string yaml = null;
@@ -839,6 +896,7 @@ public class KubernetesTerraformService : BaseTerraformService
 
         // Override pod spec
         job.Spec.Template.Spec.Volumes = job.Spec.Template.Spec.Volumes.MergeBy(volumes, v => v.Name);
+        RemoveSharedStorageFromTemplate(job, volumes);
         job.Spec.Template.Spec.SecurityContext = securityContext;
         job.Spec.Template.Spec.RestartPolicy ??= "Never";
 

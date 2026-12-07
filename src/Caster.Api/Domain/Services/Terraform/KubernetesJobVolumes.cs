@@ -57,6 +57,25 @@ public static class KubernetesJobVolumes
             CheckShared(errors, "Terraform:PluginDirectory", pluginDirectory, volume, root);
         }
 
+        // The cache is writable, so a read-only folder that is, holds or is inside it would be writable too.
+        var cache = Normalize(options.PluginCacheDirectory);
+        if (cache is not null)
+        {
+            var readOnly = SharedDirectories(options).Where(x => x.Setting != "Terraform:KubernetesJobs:PluginCacheDirectory").ToList();
+            if (plugins is not null && Relative(volume, plugins) is not null)
+                readOnly.Add(("Terraform:PluginDirectory", pluginDirectory));
+
+            foreach (var (setting, configured) in readOnly)
+            {
+                var path = Normalize(configured);
+                if (path is not null && (Relative(cache, path) is not null || Relative(path, cache) is not null))
+                {
+                    errors.Add($"{setting} (\"{configured}\") must not be, hold or be inside Terraform:KubernetesJobs:PluginCacheDirectory " +
+                        $"(\"{options.PluginCacheDirectory}\"): the cache is mounted writable, so it would be too.");
+                }
+            }
+        }
+
         return errors;
     }
 
@@ -99,7 +118,7 @@ public static class KubernetesJobVolumes
             readOnly.Add(plugins);
         }
 
-        foreach (var path in readOnly.Where(x => x is not null && x != cache).Distinct(StringComparer.Ordinal))
+        foreach (var path in readOnly.Where(x => x is not null).Distinct(StringComparer.Ordinal))
         {
             mounts.Add(Mount(volumeName, baseSubPath, volume, path, readOnly: true));
         }

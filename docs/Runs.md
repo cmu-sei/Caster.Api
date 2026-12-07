@@ -80,7 +80,7 @@ These settings are defined in `appsettings.json`.
 * **ReadOnlyDirectories**
   Folders inside `VolumeMountPath` that every Job mounts read-only when `IsolateWorkspaces` is on, such as a `filesystem_mirror` of providers. Default: `["/terraform/plugins"]`, the chart's mirror. `Terraform__PluginDirectory` is added when it's inside the volume. They are read-only so that one project's run can't replace a provider binary another project's run executes. A folder that doesn't exist on the volume is created empty when a Job mounts it.
 
-  Neither this nor `PluginCacheDirectory` may hold, or be inside, `RootWorkingDirectory`: every Job would see the other workspaces.
+  Neither this nor `PluginCacheDirectory` may hold, or be inside, `RootWorkingDirectory`: every Job would see the other workspaces. A read-only folder may not be, hold or be inside `PluginCacheDirectory` either, since the cache is mounted writable.
 
 * **ImageName**
   Container image used to execute Jobs.
@@ -132,7 +132,7 @@ With `IsolateWorkspaces` on, a Job's pod mounts three kinds of folder from the s
 | `PluginCacheDirectory` | the same path | read-write |
 | Each of `ReadOnlyDirectories`, and `Terraform__PluginDirectory` when it's on the volume | the same path | read-only |
 
-Paths stay what they were, so `.terraformrc` files and `-plugin-dir` need no change. A Job template's mount of the same volume (by name) is replaced by these. A mount the template adds of anything else, such as a certificate ConfigMap, is kept.
+Paths stay what they were, so `.terraformrc` files and `-plugin-dir` need no change. A Job template's mount of the same volume (by name) is replaced by these. A template volume that uses the same PersistentVolumeClaim, or a host path that holds or is inside `HostVolumePath`, under another name is left out of the Job, with its mounts, and so is any sidecar or init container's mount of the shared volume; Caster logs a warning when it does this. A mount the template adds of anything else, such as a certificate ConfigMap, is kept. A second claim bound to the same storage can't be recognized: don't give Jobs one.
 
 The plugin cache is shared and writable, so Caster keeps each workspace's dependency lock file (`.terraform.lock.hcl`) as it keeps state: saved after a successful `init`, written back before the next. With Terraform 1.4 or later, providers from the cache are then checked against the checksums recorded when they were first installed, so one project can't hand another a provider it put in the cache. **Remove `TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE` from the run environment** if a deployment set it to make the cache work without lock files: it makes Terraform trust the cache without checking. A lock file among the workspace's own files wins over the saved one. When a provider version constraint changes so that the saved lock file no longer fits, Caster runs `terraform init -upgrade` once, which picks versions afresh as a run without a lock file did.
 

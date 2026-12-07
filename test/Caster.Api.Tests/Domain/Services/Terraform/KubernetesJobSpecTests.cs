@@ -100,6 +100,71 @@ public class KubernetesJobSpecTests
         Assert.Contains(container.VolumeMounts, x => x.Name == "certs");
     }
 
+    private static V1Job Template(V1Volume[] volumes, V1VolumeMount[] mounts, V1Container[] others = null) => new()
+    {
+        Spec = new V1JobSpec
+        {
+            Template = new V1PodTemplateSpec
+            {
+                Spec = new V1PodSpec
+                {
+                    Volumes = [.. volumes],
+                    Containers = [new V1Container { VolumeMounts = [.. mounts] }, .. others ?? []],
+                },
+            },
+        },
+    };
+
+    [Fact]
+    public void A_template_volume_using_the_same_claim_under_another_name_is_left_out()
+    {
+        var template = Template(
+            [
+                new V1Volume { Name = "data", PersistentVolumeClaim = new V1PersistentVolumeClaimVolumeSource { ClaimName = "caster-terraform-data-pvc" } },
+                new V1Volume { Name = "certs", ConfigMap = new V1ConfigMapVolumeSource { Name = "certs" } },
+            ],
+            [new V1VolumeMount { Name = "data", MountPath = "/all" }, new V1VolumeMount { Name = "certs", MountPath = "/certs" }]);
+
+        var job = Service().BuildJob(template, _workspace, ["plan"], null, new V1PodSecurityContext(), []);
+
+        Assert.DoesNotContain(job.Spec.Template.Spec.Volumes, x => x.Name == "data");
+        var container = job.Spec.Template.Spec.Containers[0];
+        Assert.DoesNotContain(container.VolumeMounts, x => x.Name == "data");
+        Assert.Contains(container.VolumeMounts, x => x.Name == "certs");
+    }
+
+    [Fact]
+    public void A_template_sidecar_or_init_container_mounting_the_shared_volume_loses_the_mount()
+    {
+        var template = Template([], [],
+            [new V1Container { Name = "sidecar", VolumeMounts = [new V1VolumeMount { Name = "caster", MountPath = "/terraform" }] }]);
+        template.Spec.Template.Spec.InitContainers =
+            [new V1Container { Name = "init", VolumeMounts = [new V1VolumeMount { Name = "caster", MountPath = "/terraform" }] }];
+
+        var job = Service().BuildJob(template, _workspace, ["plan"], null, new V1PodSecurityContext(), []);
+
+        Assert.Empty(job.Spec.Template.Spec.Containers[1].VolumeMounts);
+        Assert.Empty(job.Spec.Template.Spec.InitContainers[0].VolumeMounts);
+        Assert.Equal($"root/{_workspace.Id}", job.Spec.Template.Spec.Containers[0].VolumeMounts[0].SubPath);
+    }
+
+    [Fact]
+    public void A_template_host_path_holding_the_host_volume_is_left_out()
+    {
+        var template = Template(
+            [new V1Volume { Name = "host-all", HostPath = new V1HostPathVolumeSource { Path = "/mnt/data" } }],
+            [new V1VolumeMount { Name = "host-all", MountPath = "/all" }]);
+        var service = Service(x =>
+        {
+            x.UseHostVolume = true;
+            x.HostVolumePath = "/mnt/data/terraform";
+        });
+
+        var job = service.BuildJob(template, _workspace, ["plan"], null, new V1PodSecurityContext(), []);
+
+        Assert.DoesNotContain(job.Spec.Template.Spec.Volumes, x => x.Name == "host-all");
+    }
+
     [Fact]
     public void A_host_volume_is_isolated_too()
     {

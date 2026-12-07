@@ -159,6 +159,19 @@ public class KubernetesJobVolumesTests
         Assert.NotEmpty(KubernetesJobVolumes.Validate(Options(x => x.ReadOnlyDirectories = [path]), null));
     }
 
+    [Theory]
+    [InlineData("/terraform/plugin-cache")]
+    [InlineData("/terraform/plugin-cache/mirror")]
+    [InlineData("/terraform")]
+    public void A_read_only_folder_overlapping_the_writable_cache_is_refused(string path)
+    {
+        var options = Options(x => x.ReadOnlyDirectories = [path]);
+
+        Assert.Contains(KubernetesJobVolumes.Validate(options, null), x => x.Contains("PluginCacheDirectory", StringComparison.Ordinal));
+        Assert.Contains(KubernetesJobVolumes.Validate(Options(x => x.ReadOnlyDirectories = []), path),
+            x => x.Contains("PluginCacheDirectory", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void A_volume_mounted_at_the_root_works()
     {
