@@ -11,7 +11,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using Caster.Api.Domain.Services.Inventory;
 using Caster.Api.Infrastructure.Options;
-using Crucible.Api.Testing;
 using Microsoft.Extensions.Logging;
 using NSubstitute;
 using NSubstitute.ExceptionExtensions;
@@ -908,11 +907,6 @@ namespace Caster.Api.Tests.Domain.Services.Inventory
         {
             protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
                 Task.FromResult(responder(request));
-        }
-
-        private sealed class StubHttpClientFactory(HttpMessageHandler handler) : IHttpClientFactory
-        {
-            public HttpClient CreateClient(string name) => new(handler, disposeHandler: false);
         }
 
         #endregion

@@ -19,8 +19,7 @@
   <ItemGroup>
     <Using Include="Xunit" />
     <Using Include="NSubstitute" />
-    <!-- The shared harness in Support/Shared (agent-docs/api-testing). -->
-    <Using Include="Crucible.Api.Testing" />
+    <Using Include="Crucible.Common.Testing" />
   </ItemGroup>
 
   <ItemGroup>
@@ -37,18 +36,17 @@
   </ItemGroup>
 
   <!--
-    caster.api has no central package management (no Directory.Packages.props), so the versions pinned by
-    agent-docs/api-testing/test-packages.props are written here.
+    caster.api has no central package management (no Directory.Packages.props), so the test packages'
+    versions are written here. The harness and what it hosts the API with come through
+    Crucible.Common.Testing.
   -->
   <ItemGroup>
     <PackageReference Include="xunit.v3" Version="4.0.1" />
     <PackageReference Include="coverlet.MTP" Version="10.0.1" />
     <PackageReference Include="NSubstitute" Version="6.0.0" />
-    <!-- Hosts the API in process over TestServer, so the tests drive the real Startup. -->
-    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" Version="10.0.1" />
-    <PackageReference Include="Testcontainers.PostgreSql" Version="4.15.0" />
-    <!-- The client for ProjectHub's real-connection tests (Hubs/ProjectHubConnectionTests.cs). -->
-    <PackageReference Include="Microsoft.AspNetCore.SignalR.Client" Version="10.0.1" />
+    <!-- Hosts Caster.Api in process over TestServer, so the tests drive the real Startup, on a PostgreSQL
+         database per test; brings the SignalR client ProjectHub's real-connection tests use. -->
+    <PackageReference Include="Crucible.Common.Testing" Version="0.1.0-local.5" />
   </ItemGroup>
 
   <ItemGroup>

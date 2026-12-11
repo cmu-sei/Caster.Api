@@ -1321,6 +1321,10 @@ namespace Caster.Api.Tests.Domain.Services.Inventory
                 Task.FromResult(responder(request));
         }
 
+        /// <summary>
+        /// The shared <c>StubHttpClientFactory</c>, plus the names asked for, which the insecure-skip-verify
+        /// test reads and the shared one doesn't record.
+        /// </summary>
         private sealed class StubHttpClientFactory(HttpMessageHandler handler) : IHttpClientFactory
         {
             public List<string> Names { get; } = [];

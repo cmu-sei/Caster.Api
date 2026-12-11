@@ -6,21 +6,14 @@
 // (Player VM API, identity and GitLab clients), and four hosted services.
 
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
-using System.IO;
-using System.Net.Http;
 using Caster.Api.Data;
 using Caster.Api.Hubs;
-using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Hosting;
-using Microsoft.AspNetCore.Mvc.Testing;
-using Microsoft.AspNetCore.SignalR;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.DependencyInjection.Extensions;
-using Microsoft.Extensions.Hosting;
+using Xunit.Sdk;
 
 namespace Caster.Api.Tests.Support;
 
@@ -33,8 +26,8 @@ namespace Caster.Api.Tests.Support;
 /// <para>
 /// One instance serves the whole run, declared in <c>AssemblyFixtures.cs</c>. Everything the application
 /// registers as a singleton is therefore shared by every test, which is what
-/// <see cref="TestConfiguration"/>'s claims-caching entry and <see cref="TestDatabaseScope"/> exist to
-/// deal with.
+/// <see cref="TestConfiguration"/>'s claims-caching entry and the per-test database routing
+/// (<c>AddTestDatabase</c>) exist to deal with.
 /// </para>
 /// <para>
 /// <c>Program.CreateWebHostBuilder</c> matches neither convention <c>HostFactoryResolver</c> looks for, so
@@ -42,36 +35,24 @@ namespace Caster.Api.Tests.Support;
 /// <c>InitializeDatabase</c> (migrate, then seed from <c>SeedData</c>) before the host would start. Caster
 /// has no switch that skips it, so <c>ConnectionStrings:PostgreSQL</c> names a database cloned from the
 /// migrated template for this host alone; migrating it is a no-op and the shipped <c>SeedData</c> is empty.
-/// Requests never use it: <see cref="TestDatabaseScope"/> routes each one to its test's database.
+/// Requests never use it: <c>AddTestDatabase</c> routes each one to its test's database.
 /// </para>
 /// <para>
 /// Only three things are not the application's own: token validation (<see cref="TestAuthHandler"/>), the
-/// context registration (<see cref="TestDatabaseScope"/>), and the collaborators that leave the process
-/// (the hub context, outbound HTTP, the hosted services).
+/// context registration (<c>AddTestDatabase</c>), and the collaborators that leave the process (the hub
+/// context, outbound HTTP, the hosted services). This factory makes the first two calls and records the
+/// hub; the base factory removes the hosted services, answers every outbound request from
+/// <c>OutboundHttp</c>, builds the host once, and routes the host's log lines to the output of the test
+/// whose request wrote them.
 /// </para>
 /// </remarks>
-public class CasterAppFactory : WebApplicationFactory<Program>, ITestHttpHost
+public class CasterAppFactory(IMessageSink diagnostics) : CrucibleApiFactory<Program>(diagnostics)
 {
-    private readonly ConcurrentDictionary<Type, object> _hubs = new();
-
-    /// <summary>
-    /// Answers every request the application makes over HTTP (the Player VM API, the identity provider,
-    /// GitLab). Arrange a url of your own on it, then assert on what was requested.
-    /// </summary>
-    public StubHttpMessageHandler OutboundHttp { get; } = new();
-
-    /// <summary>
-    /// What the application broadcast through a hub. Held here rather than resolved from the container, so
-    /// a test reads the instance the request wrote to.
-    /// </summary>
-    public HubRecorder<THub> Hub<THub>() where THub : Hub =>
-        (HubRecorder<THub>)_hubs.GetOrAdd(typeof(THub), _ => new HubRecorder<THub>());
-
     /// <summary>The configuration layered over <c>appsettings.json</c>: <see cref="TestConfiguration.Values"/>.</summary>
     protected virtual IDictionary<string, string> Configuration => TestConfiguration.Values;
 
     /// <summary>The throwaway database <c>Program.Main</c>'s <c>InitializeDatabase</c> migrates (step 1B).</summary>
-    protected virtual ITestDatabaseSession<CasterContext> HostDatabase() => DatabaseFixture.HostDatabase();
+    protected virtual ITestDatabaseSession<CasterContext> HostSession() => DatabaseFixture.HostSession();
 
     /// <summary>
     /// Whether disposing this factory deletes <see cref="TestConfiguration"/>'s Terraform directories, which
@@ -79,73 +60,42 @@ public class CasterAppFactory : WebApplicationFactory<Program>, ITestHttpHost
     /// </summary>
     protected virtual bool RemovesTerraformDirectories => true;
 
+    /// <summary>
+    /// The "gitlab" client's base address, which <c>AddHttpClient</c> configures and replacing the factory
+    /// would otherwise drop: <c>GitlabRepositoryService</c>'s urls are relative to it.
+    /// </summary>
+    protected override IReadOnlyDictionary<string, Uri> HttpClientBaseAddresses { get; } =
+        new Dictionary<string, Uri> { ["gitlab"] = new(TestConfiguration.GitlabApiUrl) };
+
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
+        // The base removes the hosted services (FileVersionScrubService, PlayerSyncService, ImageTagService
+        // and RunQueueService start in the background and reach for databases and services no test owns).
+        // IRunQueueService stays registered, so a created run is queued and never executed.
+        base.ConfigureWebHost(builder);
+
         // Production, so the developer exception page stays off and ExceptionMiddleware answers as it does
         // in a deployment: a 500's body carries the exception message as its detail, not the stack trace.
         builder.UseEnvironment("Production");
 
         // Step 1B: Main's InitializeDatabase migrates and seeds this database. See the remarks above.
-        builder.UseSetting("ConnectionStrings:PostgreSQL", HostDatabase().ConnectionString);
+        builder.UseSetting("ConnectionStrings:PostgreSQL", HostSession().ConnectionString);
 
         builder.ConfigureAppConfiguration(configuration =>
             configuration.AddInMemoryCollection(Configuration));
 
         builder.ConfigureTestServices(services =>
         {
-            // FileVersionScrubService, PlayerSyncService, ImageTagService and RunQueueService start in the
-            // background and reach for databases and services no test owns. IRunQueueService stays
-            // registered, so a created run is queued and never executed.
-            services.RemoveAll<IHostedService>();
-
-            services
-                .AddAuthentication(TestAuthHandler.SchemeName)
-                .AddScheme<AuthenticationSchemeOptions, TestAuthHandler>(TestAuthHandler.SchemeName, null);
+            services.AddTestAuthentication();
 
             // InitializeDatabase resolves the context from a scope of its own, outside any request. Until
             // the host has started, such a resolution gets the host's own database, over that session's
             // own services, so the seed's entity events never reach the real handlers or a recorder;
             // afterwards it throws, so a stray resolution outside a request still fails loudly.
-            TestDatabaseScope.ReplaceRegistration<CasterContext>(
-                services, () => _started ? null : HostDatabase());
+            services.AddTestDatabase<CasterContext>(() => HasStarted ? null : HostSession());
 
-            // SignalR registers hub contexts as an open generic, which RemoveAll of a closed type cannot
-            // match; a later closed registration wins on resolution.
-            services.AddSingleton<IHubContext<ProjectHub>>(Hub<ProjectHub>());
-
-            services.RemoveAll<IHttpClientFactory>();
-            // Replacing the factory drops the "gitlab" client's AddHttpClient configuration, whose base
-            // address GitlabRepositoryService's relative urls need.
-            services.AddSingleton<IHttpClientFactory>(new StubHttpClientFactory(
-                OutboundHttp,
-                new Dictionary<string, Uri> { ["gitlab"] = new(TestConfiguration.GitlabApiUrl) }));
+            services.AddHubRecorder(Hub<ProjectHub>());
         });
-    }
-
-    /// <summary>Set once the host has started, after <c>Program.Main</c>'s <c>InitializeDatabase</c>.</summary>
-    private volatile bool _started;
-
-    private readonly object _hostGate = new();
-    private IHost _host;
-
-    /// <remarks>
-    /// <c>WebApplicationFactory</c> starts its server on the first <c>CreateClient</c> without a lock, so two
-    /// tests starting together would each build a host, and the first to finish would close the startup
-    /// window below while the second's <c>InitializeDatabase</c> is still running. One host is built, under a
-    /// lock, and handed to every caller.
-    /// </remarks>
-    protected override IHost CreateHost(IHostBuilder builder)
-    {
-        lock (_hostGate)
-        {
-            if (_host is null)
-            {
-                _host = base.CreateHost(builder);
-                _started = true;
-            }
-
-            return _host;
-        }
     }
 
     public override async System.Threading.Tasks.ValueTask DisposeAsync()
