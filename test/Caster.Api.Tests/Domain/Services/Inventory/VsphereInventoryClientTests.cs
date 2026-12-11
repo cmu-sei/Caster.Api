@@ -202,7 +202,7 @@ namespace Caster.Api.Tests.Domain.Services.Inventory
             options.IsoLocations = ["nfs-fast", " ", "[other] stock"];
             var logger = new RecordingLogger<VsphereInventoryClient>();
 
-            using var handler = new StubHandler(DefaultResponder());
+            using var handler = new StubHttpMessageHandler().AnswersWith(DefaultResponder());
             var client = new VsphereInventoryClient(new StubHttpClientFactory(handler), Source(Vim()), logger);
             await client.GetInventoryAsync(options, CancellationToken.None);
 
@@ -219,7 +219,7 @@ namespace Caster.Api.Tests.Domain.Services.Inventory
             vim.Isos = [];
             vim.IsoError = "Some ISO locations could not be searched: [slow-ds]: timed out.";
 
-            using var handler = new StubHandler(DefaultResponder());
+            using var handler = new StubHttpMessageHandler().AnswersWith(DefaultResponder());
             var client = new VsphereInventoryClient(new StubHttpClientFactory(handler), Source(vim), logger);
             await client.GetInventoryAsync(Options(), CancellationToken.None);
 
@@ -234,7 +234,7 @@ namespace Caster.Api.Tests.Domain.Services.Inventory
             var vim = Vim();
             vim.Isos = [];
 
-            using var handler = new StubHandler(DefaultResponder());
+            using var handler = new StubHttpMessageHandler().AnswersWith(DefaultResponder());
             var client = new VsphereInventoryClient(new StubHttpClientFactory(handler), Source(vim), logger);
             await client.GetInventoryAsync(Options(), CancellationToken.None);
 
@@ -835,7 +835,7 @@ namespace Caster.Api.Tests.Domain.Services.Inventory
                 .ThrowsAsync(new InvalidOperationException($"login failed for {Password}"));
             var logger = new RecordingLogger<VsphereInventoryClient>();
 
-            using var handler = new StubHandler(DefaultResponder());
+            using var handler = new StubHttpMessageHandler().AnswersWith(DefaultResponder());
             var client = new VsphereInventoryClient(new StubHttpClientFactory(handler), source, logger);
             var snapshot = await client.GetInventoryAsync(Options(), CancellationToken.None);
 
@@ -871,7 +871,7 @@ namespace Caster.Api.Tests.Domain.Services.Inventory
             IVimInventorySource source = null,
             VimInventory vim = null)
         {
-            using var handler = new StubHandler(responder);
+            using var handler = new StubHttpMessageHandler().AnswersWith(responder);
             var client = new VsphereInventoryClient(
                 new StubHttpClientFactory(handler),
                 source ?? Source(vim ?? Vim()),
@@ -901,12 +901,6 @@ namespace Caster.Api.Tests.Domain.Services.Inventory
             Assert.False(snapshot.Datastores.Available);
             Assert.False(snapshot.ContentLibrary.Available);
             Assert.False(snapshot.Hosts.Available);
-        }
-
-        private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
-        {
-            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
-                Task.FromResult(responder(request));
         }
 
         #endregion

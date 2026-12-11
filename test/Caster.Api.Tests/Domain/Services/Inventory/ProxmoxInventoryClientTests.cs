@@ -1272,7 +1272,7 @@ namespace Caster.Api.Tests.Domain.Services.Inventory
         [InlineData(true, "proxmox-inventory-insecure")]
         public async Task GetInventoryAsync_InsecureSkipVerify_IsReadPerConnection(bool insecure, string expected)
         {
-            using var handler = new StubHandler(DefaultResponder());
+            using var handler = new StubHttpMessageHandler().AnswersWith(DefaultResponder());
             var factory = new StubHttpClientFactory(handler);
             var client = new ProxmoxInventoryClient(factory, Substitute.For<ILogger<ProxmoxInventoryClient>>());
 
@@ -1288,7 +1288,7 @@ namespace Caster.Api.Tests.Domain.Services.Inventory
             Func<HttpRequestMessage, HttpResponseMessage> responder,
             InfrastructureConnectionOptions options = null)
         {
-            using var handler = new StubHandler(responder);
+            using var handler = new StubHttpMessageHandler().AnswersWith(responder);
             var client = new ProxmoxInventoryClient(
                 new StubHttpClientFactory(handler),
                 Substitute.For<ILogger<ProxmoxInventoryClient>>());
@@ -1313,27 +1313,6 @@ namespace Caster.Api.Tests.Domain.Services.Inventory
             Assert.False(snapshot.Isos.Available);
             Assert.False(snapshot.Networks.Available);
             Assert.False(snapshot.Datastores.Available);
-        }
-
-        private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
-        {
-            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
-                Task.FromResult(responder(request));
-        }
-
-        /// <summary>
-        /// The shared <c>StubHttpClientFactory</c>, plus the names asked for, which the insecure-skip-verify
-        /// test reads and the shared one doesn't record.
-        /// </summary>
-        private sealed class StubHttpClientFactory(HttpMessageHandler handler) : IHttpClientFactory
-        {
-            public List<string> Names { get; } = [];
-
-            public HttpClient CreateClient(string name)
-            {
-                Names.Add(name);
-                return new(handler, disposeHandler: false);
-            }
         }
 
         #endregion
