@@ -19,7 +19,7 @@
     <PackageReference Include="VimClient" Version="7.0.0" />
     <PackageReference Include="Crucible.Common.EntityEvents" Version="0.2.0" />
     <PackageReference Include="Swashbuckle.AspNetCore" Version="10.1.0" />
-    <PackageReference Include="Swashbuckle.AspNetCore.Annotations" Version="10.1.0" />
+    <PackageReference Include="Swashbuckle.AspNetCore.Annotations" Version="11.0.0" />
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.0" />
     <PackageReference Include="Player.Vm.Api.Client" Version="1.5.0"/>
     <PackageReference Include="IdentityModel" Version="7.0.0"/>
