@@ -114,18 +114,7 @@ namespace Caster.Api.Features.Runs.EventHandlers
 
                 if (dynamicHost)
                 {
-                    // check if host already selected for this workspace
-                    if (workspace.HostId.HasValue)
-                    {
-                        host = workspace.Host;
-                    }
-                    else
-                    {
-                        // select a host from the project's own and its group's. multiply by 1.0 to cast as double
-                        host = await _db.ProjectHosts(projectId)
-                            .Where(h => h.Enabled && !h.Development)
-                            .OrderBy(h => (h.Machines.Count * 1.0 / h.MaximumMachines * 1.0) * 100.0).FirstOrDefaultAsync();
-                    }
+                    host = await SelectHost(workspace, projectId);
 
                     if (host == null)
                     {
@@ -190,13 +179,14 @@ namespace Caster.Api.Features.Runs.EventHandlers
                     await _db.SaveChangesAsync();
                 }
 
-                // Plan
+                // Plan, and keep its JSON for the host allocation and topology below
+                var writePlanJson = dynamicHost || _options.GenerateTopology;
                 var planResult = await _terraformService.Plan(workspace, run.IsDestroy, run.Targets, run.ReplaceAddresses, _plan.Status == PlanStatus.PostPlanning, OutputHandler, async (string output) =>
                 {
                     _plan.Status = PlanStatus.PostPlanning;
                     _plan.Output = output;
                     await _db.SaveChangesAsync();
-                });
+                }, writePlanJson);
 
                 isError = planResult.IsError;
             }
@@ -209,9 +199,20 @@ namespace Caster.Api.Features.Runs.EventHandlers
 
             TerraformResult showResult = null;
 
-            if (dynamicHost)
+            // A failed plan has nothing to allocate, and reading its JSON would replace its error.
+            if (dynamicHost && !isError)
             {
-                var result = showResult = await _terraformService.Show(workspace);
+                // A resumed run didn't select its host in this call: its plan was made for the host
+                // written into its host file when it was queued, which may no longer be the least used.
+                host ??= workspace.HostId.HasValue ? workspace.Host : await HostOfPlan(workingDir, projectId);
+
+                if (host == null)
+                {
+                    _output.AddLine("Could not tell which Host this Plan was made for");
+                    return true;
+                }
+
+                var result = showResult = await _terraformService.GetPlanJson(workspace);
                 isError = result.IsError;
 
                 if (!isError)
@@ -270,14 +271,14 @@ namespace Caster.Api.Features.Runs.EventHandlers
 
         /// <summary>
         /// Best effort: a topology that cannot be read is one output line, never
-        /// a failed plan. Reuses the dynamic host step's show output when there
+        /// a failed plan. Reuses the dynamic host step's plan JSON when there
         /// is one.
         /// </summary>
         private async Task ReadTopology(Workspace workspace, TerraformResult showResult)
         {
             try
             {
-                showResult ??= await _terraformService.Show(workspace);
+                showResult ??= await _terraformService.GetPlanJson(workspace);
 
                 if (showResult.IsError)
                 {
@@ -307,6 +308,51 @@ namespace Caster.Api.Features.Runs.EventHandlers
             {
                 _logger.LogWarning(ex, "Could not clear the older topologies of workspace {WorkspaceId}.", workspace.Id);
             }
+        }
+
+        /// <summary>
+        /// The host named in the plan's host file, if exactly one of the project's hosts has its name and
+        /// datastore.
+        /// </summary>
+        private async Task<Host> HostOfPlan(string workingDir, Guid projectId)
+        {
+            var path = System.IO.Path.Combine(workingDir, Host.HostFileName);
+
+            if (!System.IO.File.Exists(path))
+            {
+                return null;
+            }
+
+            var values = (await System.IO.File.ReadAllLinesAsync(path))
+                .Select(x => x.Split('=', 2))
+                .Where(x => x.Length == 2)
+                .ToDictionary(x => x[0].Trim(), x => x[1].Trim().Trim('"'), StringComparer.Ordinal);
+
+            if (!values.TryGetValue("vsphere_host_name", out var name) || !values.TryGetValue("vsphere_datastore", out var datastore))
+            {
+                return null;
+            }
+
+            var hosts = await _db.ProjectHosts(projectId)
+                .Where(h => h.Name == name && h.Datastore == datastore)
+                .Take(2)
+                .ToListAsync();
+
+            return hosts.Count == 1 ? hosts[0] : null;
+        }
+
+        /// <summary>The workspace's host if it has one, else the least used enabled host of its project and the project's group.</summary>
+        private async Task<Host> SelectHost(Workspace workspace, Guid projectId)
+        {
+            if (workspace.HostId.HasValue)
+            {
+                return workspace.Host;
+            }
+
+            // multiply by 1.0 to cast as double
+            return await _db.ProjectHosts(projectId)
+                .Where(h => h.Enabled && !h.Development)
+                .OrderBy(h => (h.Machines.Count * 1.0 / h.MaximumMachines * 1.0) * 100.0).FirstOrDefaultAsync();
         }
 
         private async Task<Domain.Models.Plan> CreatePlan(Domain.Models.Run run)

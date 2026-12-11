@@ -41,8 +41,9 @@ public class TerraformOptions
 
     /// <summary>
     /// Read each successful plan's machines and networks for the Topology view.
-    /// Costs one <c>terraform show -json</c> per plan, which in Kubernetes job
-    /// mode is one more pod.
+    /// Costs one <c>terraform show -json</c> per plan. In Kubernetes job mode it
+    /// runs in the plan's own job and writes a file in the workspace folder, so
+    /// the sensitive values it holds never reach the pod's log.
     /// </summary>
     public bool GenerateTopology { get; set; } = true;
 
@@ -76,6 +77,28 @@ public class KubernetesJobOptions
     /// The root working directory inside the kubernetes pod running the job
     /// </summary>
     public string RootWorkingDirectory { get; set; }
+
+    /// <summary>
+    /// Mount only the job's own workspace folder of the shared volume, not the whole volume, so
+    /// a project's Terraform can't read or change another workspace's state and plan files. On
+    /// by default. <see cref="RootWorkingDirectory"/> must then be inside <see cref="VolumeMountPath"/>.
+    /// </summary>
+    public bool IsolateWorkspaces { get; set; } = true;
+
+    /// <summary>
+    /// The Terraform plugin cache (<c>plugin_cache_dir</c> or <c>TF_PLUGIN_CACHE_DIR</c>) inside
+    /// <see cref="VolumeMountPath"/>, mounted writable into every job when
+    /// <see cref="IsolateWorkspaces"/> is on. Empty mounts no cache.
+    /// </summary>
+    public string PluginCacheDirectory { get; set; }
+
+    /// <summary>
+    /// Folders inside <see cref="VolumeMountPath"/> that every job mounts read-only when
+    /// <see cref="IsolateWorkspaces"/> is on, such as a <c>filesystem_mirror</c> of providers.
+    /// <see cref="TerraformOptions.PluginDirectory"/> is added when it is inside the volume.
+    /// Read-only, so one project's run can't replace a provider another project's run executes.
+    /// </summary>
+    public string[] ReadOnlyDirectories { get; set; } = [];
 
     public string ImageRegistry { get; set; }
     public string ImageName { get; set; }

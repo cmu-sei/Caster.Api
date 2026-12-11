@@ -62,8 +62,14 @@ public class ProcessTerraformService : BaseTerraformService
                                                            Action<string> outputHandler,
                                                            bool resume,
                                                            Func<string, Task> finalizer,
-                                                           bool redirectStandardError)
+                                                           bool redirectStandardError,
+                                                           string shellScript)
     {
+        if (shellScript is not null)
+        {
+            throw new NotSupportedException("A process runs terraform directly, never a shell script.");
+        }
+
         if (!environment.IsValid)
         {
             return EnvironmentFailure(environment, outputHandler);

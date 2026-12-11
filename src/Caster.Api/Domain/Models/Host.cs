@@ -44,11 +44,14 @@ namespace Caster.Api.Domain.Models
             }
         }
 
+        /// <summary>The file a dynamic-host workspace's plan gets its host from.</summary>
+        public const string HostFileName = "generated_host_values.auto.tfvars";
+
         public File GetHostFile()
         {
             return new File
             {
-                Name = "generated_host_values.auto.tfvars",
+                Name = HostFileName,
                 Content = $"vsphere_host_name = \"{Name}\"\nvsphere_datastore = \"{Datastore}\""
             };
         }

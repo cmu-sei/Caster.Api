@@ -31,6 +31,7 @@ namespace Caster.Api.Tests.Hubs;
 public class ProjectHubPresenceTests(DatabaseFixture fixture) : DatabaseTestBase(fixture)
 {
     private readonly ProjectPresenceTracker _tracker = new();
+    private readonly ProjectHubConnections _connections = new();
 
     [Fact]
     public async Task JoinProject_tells_the_group_who_is_there_and_answers_with_the_same_state()
@@ -383,13 +384,23 @@ public class ProjectHubPresenceTests(DatabaseFixture fixture) : DatabaseTestBase
         ClaimsPrincipal user = principal.Build();
         var harness = new HubHarness(principal.UserId, user, connectionId ?? Guid.NewGuid().ToString());
 
-        var hub = harness.Attach(new ProjectHub(
-            new OutputService(),
-            Db,
+        _connections.Add(harness.Context);
+        var access = new ProjectHubAccess(
+            _connections,
+            new ConnectionPrincipal(),
             AuthorizationHarness.CreateCasterAuthorizationService(Db, user),
+            Substitute.For<HubLifetimeManager<ProjectHub>>(),
             _tracker,
-            NullLogger<ProjectHub>.Instance));
+            new Caster.Api.Infrastructure.Options.ClaimsTransformationOptions(),
+            NullLogger<ProjectHubAccess>.Instance);
+        var hub = harness.Attach(new ProjectHub(new OutputService(), Db, access, _connections, _tracker, NullLogger<ProjectHub>.Instance));
 
         return new Connection(hub, harness);
+    }
+
+    /// <summary>The harness's principal as it is: these tests give each caller fixed permissions.</summary>
+    private sealed class ConnectionPrincipal : IHubPrincipalRefresher
+    {
+        public Task<ClaimsPrincipal> RefreshAsync(HubCallerContext context, bool bypassCache) => Task.FromResult(context.User);
     }
 }

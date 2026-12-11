@@ -57,6 +57,23 @@ Similarly, you can add Groups to certain Projects with Member or Manage Project 
 
 Groups can also optionally be integrated with your Identity Provider. See Identity Provider Integration below.
 
+# Open Pages and Losing Access
+
+The UI receives live updates over SignalR (`/hubs/project`). A connection only receives a project's, workspace's or design's updates, or an admin page's, after joining it, and only reads a run's output stream after starting it, both with the permission the matching API request needs.
+
+Each join or stream is checked with the user's permissions at that moment, not those the connection had when it opened. When a change takes permissions away, Caster checks every connection of the affected users again, with their permissions read fresh, and ends what they may no longer see: the connection leaves the group, an output stream ends with an error, and the client is sent `SubscriptionsRevoked` with what it lost (`[{ "kind": "Project", "id": "..." }]`). A connection that loses a project also leaves its presence, so the others no longer see that user as having it open. The UI then leaves a project page it can no longer open. These changes are re-checked:
+
+* a project membership removed or changed, for its user or every member of its group;
+* a project group membership removed or changed, and a project moved out of a project group;
+* a user removed from a group, or their group role changed, and a group renamed or deleted;
+* a user's system role changed, a user deleted, and a system role's permissions or name changed or the role deleted.
+
+A change to who may see a project (one of its memberships, a membership of its project group, or the project moving out of its group) re-checks every connection holding something of that project, whoever its user is: users who hold a group through their identity provider's token (`ClaimsTransformation:UseGroupsFromIdP`) have no membership rows to find them by. Renaming or deleting a group, or changing a system role, which a token can match by name (`UseRolesFromIdP`) and which can reach any project or admin page, re-checks every connection; only system administrators can make those changes. The re-check runs to the end even if the request that made the change is cancelled. A token group member's cached permissions aren't cleared by such a change, since they have no rows, so for twice `ClaimsTransformation:CacheExpirationSeconds` after it (an entry cached from permissions read just before the change expires a lifetime after it is stored) every join or output stream of that project (or of anything, after a change that re-checks every connection) reads permissions from the database rather than the cache. Cached permissions carry the number of such changes made before they were read, and are read again once another has been made, so none from before a change is used after it. A join already being opened when the change is made is re-checked once it is recorded.
+
+A project role whose permissions are edited is not re-checked: its holders keep their cached permissions until they expire, on connections and requests alike.
+
+Only the API instance that made the change knows its own connections. With several replicas, a connection to another instance keeps its subscriptions until it reconnects, though every join and stream it starts after its cached permissions expire is checked afresh.
+
 # Seed Data
 
 The SeedData section of appsettings.json has been changed to support the new model. You can now use this section to add Roles, Users, and Groups on application startup. See appsettings.json for examples.
