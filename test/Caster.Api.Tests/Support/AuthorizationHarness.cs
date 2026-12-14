@@ -25,9 +25,9 @@ public static class AuthorizationHarness
     /// caller: the framework service and the handlers keep no state between calls, and production registers the
     /// handlers as singletons too.
     /// </summary>
-    public static IAuthorizationService CreateFrameworkAuthorizationService() => FrameworkAuthorizationService.Value;
+    public static IAuthorizationService FrameworkAuthorizationService => SharedFrameworkAuthorizationService.Value;
 
-    private static readonly Lazy<IAuthorizationService> FrameworkAuthorizationService = new(() =>
+    private static readonly Lazy<IAuthorizationService> SharedFrameworkAuthorizationService = new(() =>
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -49,7 +49,7 @@ public static class AuthorizationHarness
         var identity = Substitute.For<IIdentityResolver>();
         identity.GetClaimsPrincipal().Returns(user);
 
-        return new AuthorizationService(CreateFrameworkAuthorizationService(), identity, db);
+        return new AuthorizationService(FrameworkAuthorizationService, identity, db);
     }
 
     /// <summary>Runs a requirement through a handler directly and returns the resulting context.</summary>
