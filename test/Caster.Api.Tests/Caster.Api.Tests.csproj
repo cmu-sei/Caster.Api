@@ -46,7 +46,7 @@
     <PackageReference Include="NSubstitute" Version="6.0.0" />
     <!-- Hosts Caster.Api in process over TestServer, so the tests drive the real Startup, on a PostgreSQL
          database per test; brings the SignalR client ProjectHub's real-connection tests use. -->
-    <PackageReference Include="Crucible.Common.Testing" Version="0.1.0-local.8" />
+    <PackageReference Include="Crucible.Common.Testing" Version="0.1.0-local.9" />
   </ItemGroup>
 
   <ItemGroup>
