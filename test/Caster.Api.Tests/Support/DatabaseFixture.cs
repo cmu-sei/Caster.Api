@@ -42,7 +42,9 @@ public sealed class DatabaseFixture : IAsyncLifetime, ITestDatabaseSessionSource
 
     /// <summary>
     /// The host database of <see cref="GitlabSourceAppFactory"/>, a second host, which runs
-    /// <c>InitializeDatabase</c> too and so gets a clone of its own, made the same way. Never dropped either.
+    /// <c>InitializeDatabase</c> too and so gets a clone of its own, made the same way. Disposed with the
+    /// fixture, after that host has gone (a class fixture goes before the assembly's), so its services are
+    /// released as the run-wide host session's are.
     /// </summary>
     private static readonly Lazy<Task<ITestDatabaseSession<CasterContext>>> _gitlabSourceHost =
         new(() => _database.BeginSessionAsync());
@@ -54,5 +56,18 @@ public sealed class DatabaseFixture : IAsyncLifetime, ITestDatabaseSessionSource
 
     public Task<ITestDatabaseSession<CasterContext>> BeginSessionAsync() => _database.BeginSessionAsync();
 
-    public ValueTask DisposeAsync() => _database.DisposeAsync();
+    public async ValueTask DisposeAsync()
+    {
+        try
+        {
+            if (_gitlabSourceHost.IsValueCreated && _gitlabSourceHost.Value.IsCompletedSuccessfully)
+            {
+                await (await _gitlabSourceHost.Value).DisposeAsync();
+            }
+        }
+        finally
+        {
+            await _database.DisposeAsync();
+        }
+    }
 }

@@ -71,7 +71,9 @@ public class CasterAppFactory(IMessageSink diagnostics) : CrucibleApiFactory<Pro
     {
         // The base removes the hosted services (FileVersionScrubService, PlayerSyncService, ImageTagService
         // and RunQueueService start in the background and reach for databases and services no test owns).
-        // IRunQueueService stays registered, so a created run is queued and never executed.
+        // IRunQueueService stays registered, so a created run is queued and never executed. The handlers the
+        // queue would run, RunAddedHandler and ApplyAddedHandler, take DbContextOptions<CasterContext>, which
+        // AddTestDatabase removes, so this host cannot build them.
         base.ConfigureWebHost(builder);
 
         // Production, so the developer exception page stays off and ExceptionMiddleware answers as it does
