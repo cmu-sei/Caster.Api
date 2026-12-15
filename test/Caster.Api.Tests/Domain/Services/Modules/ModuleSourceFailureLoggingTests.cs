@@ -9,7 +9,6 @@ using System.Threading.Tasks;
 using Caster.Api.Domain.Services.Modules;
 using Caster.Api.Infrastructure.Exceptions;
 using Caster.Api.Infrastructure.Options;
-using Crucible.Api.Testing;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using NSubstitute;
