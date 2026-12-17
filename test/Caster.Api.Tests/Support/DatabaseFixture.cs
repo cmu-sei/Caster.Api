@@ -50,6 +50,17 @@ public sealed class DatabaseFixture : IAsyncLifetime, ITestDatabaseSessionSource
 
     public static ITestDatabaseSession<CasterContext> GitlabSourceHostSession() => _gitlabSourceHost.Value.GetAwaiter().GetResult();
 
+    /// <summary>The host databases of <see cref="SharedSourcesAppFactory"/> and <see cref="RestrictingSharedSourcesAppFactory"/>.</summary>
+    private static readonly Lazy<Task<ITestDatabaseSession<CasterContext>>> _sharedSourcesHost =
+        new(() => _database.BeginSessionAsync());
+
+    private static readonly Lazy<Task<ITestDatabaseSession<CasterContext>>> _restrictingHost =
+        new(() => _database.BeginSessionAsync());
+
+    public static ITestDatabaseSession<CasterContext> SharedSourcesHostSession() => _sharedSourcesHost.Value.GetAwaiter().GetResult();
+
+    public static ITestDatabaseSession<CasterContext> RestrictingHostSession() => _restrictingHost.Value.GetAwaiter().GetResult();
+
     /// <summary>Nothing to do here: the container starts on the first request for a session.</summary>
     public ValueTask InitializeAsync() => ValueTask.CompletedTask;
 
@@ -59,9 +70,12 @@ public sealed class DatabaseFixture : IAsyncLifetime, ITestDatabaseSessionSource
     {
         try
         {
-            if (_gitlabSourceHost.IsValueCreated && _gitlabSourceHost.Value.IsCompletedSuccessfully)
+            foreach (var host in new[] { _gitlabSourceHost, _sharedSourcesHost, _restrictingHost })
             {
-                await (await _gitlabSourceHost.Value).DisposeAsync();
+                if (host.IsValueCreated && host.Value.IsCompletedSuccessfully)
+                {
+                    await (await host.Value).DisposeAsync();
+                }
             }
         }
         finally
