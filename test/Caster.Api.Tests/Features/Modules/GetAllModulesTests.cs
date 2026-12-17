@@ -55,7 +55,7 @@ namespace Caster.Api.Tests.Features.Modules
             module.MissingSince = missingSince;
             await Seed(module);
 
-            var listed = Assert.Single(await Handler().HandleRequest(new GetAll.Query(), Ct));
+            var listed = Assert.Single(await Handler(CatalogHolder()).HandleRequest(new GetAll.Query(), Ct));
 
             Assert.Equal(missingSince, listed.MissingSince);
             Assert.False(listed.InSource);

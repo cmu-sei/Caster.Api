@@ -14,6 +14,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Xunit.Sdk;
 
 namespace Caster.Api.Tests.Support;
 
@@ -23,7 +24,7 @@ namespace Caster.Api.Tests.Support;
 /// always fails, so the sync every module list starts fails (and is logged, which the API tolerates) and the
 /// seeded Modules stand as they are.
 /// </summary>
-public class SharedSourcesAppFactory : CasterAppFactory
+public class SharedSourcesAppFactory(IMessageSink diagnostics) : CasterAppFactory(diagnostics)
 {
     protected virtual bool RestrictUnassigned => false;
 
@@ -39,7 +40,7 @@ public class SharedSourcesAppFactory : CasterAppFactory
         ["Terraform:ModuleScopes:RestrictUnassigned"] = RestrictUnassigned ? "true" : "false",
     };
 
-    protected override ITestDatabaseSession<CasterContext> HostDatabase() => DatabaseFixture.SharedSourcesHostDatabase();
+    protected override ITestDatabaseSession<CasterContext> HostSession() => DatabaseFixture.SharedSourcesHostSession();
 
     protected override bool RemovesTerraformDirectories => false;
 
@@ -56,7 +57,13 @@ public class SharedSourcesAppFactory : CasterAppFactory
 
     private sealed class UnreachableGitCommandRunner : IGitCommandRunner
     {
-        public Task<IReadOnlyList<string>> ListRemoteTagsAsync(string url, CancellationToken cancellationToken) =>
+        public Task<IReadOnlyList<string>> ListRemoteRefsAsync(string url, CancellationToken cancellationToken) =>
+            throw new InvalidOperationException("Git is not reachable in this test host.");
+
+        public Task<bool> HasBranchesAsync(string url, CancellationToken cancellationToken) =>
+            throw new InvalidOperationException("Git is not reachable in this test host.");
+
+        public Task CloneDefaultBranchAsync(string url, string destinationPath, CancellationToken cancellationToken) =>
             throw new InvalidOperationException("Git is not reachable in this test host.");
 
         public Task CloneTagAsync(string url, string tag, string destinationPath, CancellationToken cancellationToken) =>
@@ -68,9 +75,9 @@ public class SharedSourcesAppFactory : CasterAppFactory
 }
 
 /// <summary><see cref="SharedSourcesAppFactory"/> with <c>Terraform:ModuleScopes:RestrictUnassigned</c> on.</summary>
-public sealed class RestrictingSharedSourcesAppFactory : SharedSourcesAppFactory
+public sealed class RestrictingSharedSourcesAppFactory(IMessageSink diagnostics) : SharedSourcesAppFactory(diagnostics)
 {
     protected override bool RestrictUnassigned => true;
 
-    protected override ITestDatabaseSession<CasterContext> HostDatabase() => DatabaseFixture.RestrictingHostDatabase();
+    protected override ITestDatabaseSession<CasterContext> HostSession() => DatabaseFixture.RestrictingHostSession();
 }
