@@ -26,7 +26,7 @@ public class SystemRoleRequestTests(DatabaseFixture fixture, CasterAppFactory fa
 
         var response = await Client(actor).GetAsync($"api/system-roles/{TestData.Roles.ContentDeveloper}", Ct);
 
-        Assert.Equal([SystemPermission.CreateProjects], (await ReadAsync<SystemRoleView>(response)).Permissions);
+        Assert.Equal([SystemPermission.CreateProjects, SystemPermission.UseAi], (await ReadAsync<SystemRoleView>(response)).Permissions);
     }
 
     [Fact]

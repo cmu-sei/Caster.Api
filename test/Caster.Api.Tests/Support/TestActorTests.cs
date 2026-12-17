@@ -50,7 +50,7 @@ public class TestActorTests(DatabaseFixture fixture) : DatabaseTestBase(fixture)
     {
         var actor = await Actor().WithRole(TestData.Roles.ContentDeveloper).SeedAsync();
 
-        Assert.Equal(["CreateProjects"], Permissions(await ClaimsOf(actor)));
+        Assert.Equal(["CreateProjects", "UseAi"], Permissions(await ClaimsOf(actor)));
     }
 
     /// <summary>The baseline an authorization test starts from: authenticated and holding nothing.</summary>
