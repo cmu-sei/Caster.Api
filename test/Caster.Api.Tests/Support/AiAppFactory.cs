@@ -17,6 +17,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Xunit.Sdk;
 
 namespace Caster.Api.Tests.Support;
 
@@ -25,7 +26,7 @@ namespace Caster.Api.Tests.Support;
 /// <see cref="Model"/>, which answers what a test arranges and records each call. One per test class
 /// (<c>IClassFixture</c>), over a host database of its own.
 /// </summary>
-public sealed class AiAppFactory : CasterAppFactory
+public sealed class AiAppFactory(IMessageSink diagnostics) : CasterAppFactory(diagnostics)
 {
     public FakeAiModel Model { get; } = new();
 
@@ -36,7 +37,7 @@ public sealed class AiAppFactory : CasterAppFactory
             ["Ai:ModelId"] = "test-model"
         };
 
-    protected override ITestDatabaseSession<CasterContext> HostDatabase() => DatabaseFixture.AiHostDatabase();
+    protected override ITestDatabaseSession<CasterContext> HostSession() => DatabaseFixture.AiHostSession();
 
     /// <summary>The run-wide host still uses the Terraform directories when this class's host goes.</summary>
     protected override bool RemovesTerraformDirectories => false;

@@ -190,7 +190,7 @@ public class ProjectAiUsageRequestTests(DatabaseFixture fixture, CasterAppFactor
     {
         var accessor = Factory.Services.GetRequiredService<IHttpContextAccessor>();
         var request = new DefaultHttpContext { User = new ClaimsPrincipalBuilder().WithUserId(userId).Build() };
-        request.Request.Headers[TestDatabaseScope.HeaderName] = SessionId;
+        request.Request.Headers[TestSessions.HeaderName] = SessionId;
         accessor.HttpContext = request;
         try
         {

@@ -54,7 +54,7 @@ public sealed class DatabaseFixture : IAsyncLifetime, ITestDatabaseSessionSource
     private static readonly Lazy<Task<ITestDatabaseSession<CasterContext>>> _aiHost =
         new(() => _database.BeginSessionAsync());
 
-    public static ITestDatabaseSession<CasterContext> AiHostDatabase() => _aiHost.Value.GetAwaiter().GetResult();
+    public static ITestDatabaseSession<CasterContext> AiHostSession() => _aiHost.Value.GetAwaiter().GetResult();
 
     /// <summary>Nothing to do here: the container starts on the first request for a session.</summary>
     public ValueTask InitializeAsync() => ValueTask.CompletedTask;

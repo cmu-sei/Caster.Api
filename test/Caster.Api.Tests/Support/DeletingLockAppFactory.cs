@@ -12,6 +12,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Xunit.Sdk;
 
 namespace Caster.Api.Tests.Support;
 
@@ -19,11 +20,11 @@ namespace Caster.Api.Tests.Support;
 /// <see cref="CasterAppFactory"/> with <see cref="ILockService"/> replaced by <see cref="HookedLockService"/>. One per test
 /// class (<c>IClassFixture</c>), over the same host database as <see cref="AiAppFactory"/>.
 /// </summary>
-public sealed class DeletingLockAppFactory : CasterAppFactory
+public sealed class DeletingLockAppFactory(IMessageSink diagnostics) : CasterAppFactory(diagnostics)
 {
     public HookedLockService Locks { get; } = new();
 
-    protected override ITestDatabaseSession<CasterContext> HostDatabase() => DatabaseFixture.AiHostDatabase();
+    protected override ITestDatabaseSession<CasterContext> HostSession() => DatabaseFixture.AiHostSession();
 
     /// <summary>The run-wide host still uses the Terraform directories when this class's host goes.</summary>
     protected override bool RemovesTerraformDirectories => false;
