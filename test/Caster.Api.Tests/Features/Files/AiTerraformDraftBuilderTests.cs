@@ -147,6 +147,24 @@ public class AiTerraformDraftBuilderTests
         Assert.DoesNotContain(draft.Warnings, w => w.Contains("parent directory"));
     }
 
+    /// <summary>
+    /// An answer cut short or malformed, with a file's content missing or not a string, is no proposal to clear that file:
+    /// the file is dropped with a warning, and the existing file is left alone.
+    /// </summary>
+    [Theory]
+    [InlineData("""{"summary":"s","files":[{"name":"main.tf"},{"name":"vm.tf","content":"# vm\n"}]}""")]
+    [InlineData("""{"summary":"s","files":[{"name":"main.tf","content":null},{"name":"vm.tf","content":"# vm\n"}]}""")]
+    [InlineData("""{"summary":"s","files":[{"name":"main.tf","content":42},{"name":"vm.tf","content":"# vm\n"}]}""")]
+    public void Review_drops_a_file_whose_content_is_missing_or_not_a_string(string answer)
+    {
+        var existing = new AiContextFile(Guid.NewGuid(), "main.tf", "# main\n", "lab", true);
+
+        var draft = AiTerraformDraftBuilder.Review(JsonDocument.Parse(answer).RootElement, [existing]);
+
+        Assert.Equal(["vm.tf"], draft.Files.Select(f => f.Name));
+        Assert.Contains("Dropped main.tf: the answer gave no content for it.", draft.Warnings);
+    }
+
     /// <summary>The cases a line-start, four-character, no-escape pattern missed.</summary>
     [Theory]
     [InlineData("pin_password = \"abc\"\n", "abc")]

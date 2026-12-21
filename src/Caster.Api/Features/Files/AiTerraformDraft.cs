@@ -338,10 +338,16 @@ public static class AiTerraformDraftBuilder
             foreach (var item in answered.EnumerateArray())
             {
                 var name = GetString(item, "name")?.Trim();
-                var content = GetString(item, "content") ?? "";
+                var content = GetString(item, "content");
                 if (!IsValidFileName(name))
                 {
                     draft.Warnings.Add($"Dropped a file named '{name}': names may only use letters, digits, dots, underscores and dashes.");
+                    continue;
+                }
+                // an answer cut short or malformed is no proposal to clear a file
+                if (content == null)
+                {
+                    draft.Warnings.Add($"Dropped {name}: the answer gave no content for it.");
                     continue;
                 }
                 if (!names.Add(name))

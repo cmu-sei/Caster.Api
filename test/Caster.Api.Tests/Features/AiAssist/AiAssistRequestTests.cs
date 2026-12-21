@@ -332,6 +332,23 @@ public class AiAssistRequestTests(DatabaseFixture fixture, AiAppFactory factory)
         Assert.Equal("1.5.7", (await db.Workspaces.SingleAsync(w => w.Id == workspace.Id, Ct)).TerraformVersion);
     }
 
+    /// <summary>A file change sent without its content is refused whole, not saved as an empty file.</summary>
+    [Fact]
+    public async Task Apply_refuses_a_file_change_with_no_content_and_leaves_the_file()
+    {
+        var (project, _, directory, main, _) = await SeedDirectory();
+        var actor = await Actor().WithSystemPermissions(SystemPermission.UseAI).OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
+        var proposal = await Propose(actor, directory, Everything);
+        var edit = proposal.Changes.Single(c => c.Op == AiAssistOps.FileEdit);
+        edit.Content = null;
+
+        var response = await Client(actor).PostAsJsonAsync($"api/directories/{directory.Id}/ai-assist/apply", new { changes = new[] { edit } }, Ct);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        await using var db = NewContext();
+        Assert.Equal(Main, (await db.Files.SingleAsync(f => f.Id == main.Id, Ct)).Content);
+    }
+
     [Fact]
     public async Task Apply_keeps_the_callers_own_lock()
     {

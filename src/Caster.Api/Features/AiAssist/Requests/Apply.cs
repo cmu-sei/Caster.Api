@@ -51,6 +51,10 @@ public class Apply
             RuleFor(x => x.DirectoryId).DirectoryExists(validationService);
             RuleFor(x => x.Changes).NotEmpty();
             RuleFor(x => x.Changes).Must(c => c == null || c.Count <= 100).WithMessage("Apply at most 100 changes at once.");
+            // a file change with no content is no proposal to clear the file
+            RuleForEach(x => x.Changes)
+                .Must(c => c == null || c.Op == AiAssistOps.WorkspaceVersion || c.Content != null)
+                .WithMessage("A file change needs the file's content.");
         }
     }
 
@@ -110,7 +114,7 @@ public class Apply
             if (await DirectoryFiles(directoryId).AnyAsync(f => f.Name == change.FileName, ct))
                 return $"A file named {change.FileName} has been added to this directory since this was proposed. Ask again.";
 
-            var file = await mediator.Send(new FileCreate.Command { DirectoryId = directoryId, Name = change.FileName, Content = change.Content ?? "" }, ct);
+            var file = await mediator.Send(new FileCreate.Command { DirectoryId = directoryId, Name = change.FileName, Content = change.Content }, ct);
             outcome.FileId = file.Id;
             return null;
         }
@@ -157,7 +161,7 @@ public class Apply
                 if (AiTerraformDraftBuilder.ContentHash(current) != change.ExistingContentHash)
                     return $"{file.Name} has changed since this was proposed, so it was not replaced. Ask again.";
 
-                await mediator.Send(new FileEdit.Command { Id = file.Id, Name = file.Name, Content = change.Content ?? "" }, ct);
+                await mediator.Send(new FileEdit.Command { Id = file.Id, Name = file.Name, Content = change.Content }, ct);
                 return null;
             }
             finally
