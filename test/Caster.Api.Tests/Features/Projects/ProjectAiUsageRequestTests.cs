@@ -55,6 +55,41 @@ public class ProjectAiUsageRequestTests(DatabaseFixture fixture, CasterAppFactor
     }
 
     /// <summary>
+    /// The calls are totalled in the database, one bucket for each task and model, and the buckets add up to what the calls
+    /// do one by one: a task that used two models prices each at its own rate, the first and last calls are the earliest and
+    /// latest of any bucket, and token totals past what an int holds still add up.
+    /// </summary>
+    [Fact]
+    public async Task Get_totals_the_calls_of_each_task_across_its_models()
+    {
+        var project = TestData.Project();
+        var first = Usage(project, AiTasks.Terraform, "test-model", 1000, 1000);
+        var middle = Usage(project, AiTasks.Terraform, "test-model", 2000, 3000, stopReason: "refusal");
+        var early = Usage(project, AiTasks.Design, "test-model", 1000, 1000);
+        var last = Usage(project, AiTasks.Design, "test-model", 1000, 1000);
+        var large = Usage(project, AiTasks.Terraform, "other-model", 1_500_000_000, 0);
+        var larger = Usage(project, AiTasks.Terraform, "other-model", 1_500_000_000, 0);
+        await Seed(project, first, middle, early, last, large, larger);
+        // set after the save, so nothing the save does to the dates matters; the earliest and latest calls are in
+        // different buckets, each with a call between them
+        var start = new DateTime(2026, 12, 1, 9, 0, 0, DateTimeKind.Utc);
+        foreach (var (call, at) in new[] { (first, start), (early, start.AddDays(1)), (large, start.AddHours(36)), (larger, start.AddHours(36)), (middle, start.AddDays(2)), (last, start.AddDays(3)) })
+            await Db.AiUsages.Where(u => u.Id == call.Id).ExecuteUpdateAsync(u => u.SetProperty(x => x.DateCreated, at), Ct);
+        var actor = await Actor().WithSystemPermissions(SystemPermission.ViewAICosts).OnProject(project, [ProjectPermission.ViewProject]).SeedAsync();
+
+        var usage = await ReadAsync<ProjectAiUsage>(await Client(actor).GetAsync($"api/projects/{project.Id}/ai-usage", Ct));
+
+        var terraform = usage.ByTask.Single(t => t.Name == AiTasks.Terraform);
+        Assert.Equal((4, 1, 3_000_003_000L, 4000L), (terraform.Calls, terraform.Refused, terraform.InputTokens, terraform.OutputTokens));
+        // only test-model has a price: 3,000 in at $2 and 4,000 out at $10 a million
+        Assert.Equal(46_000, terraform.EstimatedCostMicros);
+        Assert.Equal(["other-model"], usage.Unpriced);
+        Assert.Equal((6, 3_000_005_000L), (usage.Calls, usage.InputTokens));
+        Assert.Equal(start, usage.FirstCall);
+        Assert.Equal(start.AddDays(3), usage.LastCall);
+    }
+
+    /// <summary>
     /// A price keyed as an environment variable can hold it prices the model; a model with no price is left out of the
     /// estimate, which totals the rest, and is named so it can be priced.
     /// </summary>

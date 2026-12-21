@@ -44,9 +44,25 @@ public class GetAiUsage
                 .SingleOrDefaultAsync(cancellationToken)
                 ?? throw new EntityNotFoundException<Project>();
 
+            // totalled in the database, one bucket per task and model, so a read loads one row per model a task used
+            // instead of every call ever recorded; a price is linear in each count, so a bucket prices as its calls do
             var rows = await dbContext.AiUsages
                 .AsNoTracking()
                 .Where(u => u.ProjectId == request.Id)
+                .GroupBy(u => new { u.Task, u.Model })
+                .Select(g => new AiUsageBucket
+                {
+                    Task = g.Key.Task,
+                    Model = g.Key.Model,
+                    Calls = g.Count(),
+                    Refused = g.Count(u => u.StopReason == "refusal"),
+                    InputTokens = g.Sum(u => (long)u.InputTokens),
+                    OutputTokens = g.Sum(u => (long)u.OutputTokens),
+                    CacheReadTokens = g.Sum(u => (long)u.CacheReadTokens),
+                    CacheWriteTokens = g.Sum(u => (long)u.CacheWriteTokens),
+                    FirstCall = g.Min(u => u.DateCreated),
+                    LastCall = g.Max(u => u.DateCreated)
+                })
                 .ToListAsync(cancellationToken);
 
             var summary = Summarize(project.Id, project.Name, rows, aiOptions.Prices ?? new Dictionary<string, AiPrice>());
@@ -82,10 +98,10 @@ public class GetAiUsage
         return prices.FirstOrDefault(p => Letters(p.Key).Equals(key, StringComparison.OrdinalIgnoreCase)).Value;
     }
 
-    /// <summary>Totals for a project, by task, with a cost estimate of the calls whose models have a price</summary>
-    public static ProjectAiUsage Summarize(Guid projectId, string projectName, List<AiUsage> rows, IReadOnlyDictionary<string, AiPrice> prices)
+    /// <summary>Totals for a project, by task, with a cost estimate of the buckets whose models have a price</summary>
+    public static ProjectAiUsage Summarize(Guid projectId, string projectName, List<AiUsageBucket> rows, IReadOnlyDictionary<string, AiPrice> prices)
     {
-        long? Cost(IEnumerable<AiUsage> calls)
+        long? Cost(IEnumerable<AiUsageBucket> calls)
         {
             decimal total = 0;
             var priced = false;
@@ -103,15 +119,15 @@ public class GetAiUsage
             return priced ? (long)Math.Round(total * 1_000_000m) : null;
         }
 
-        AiUsageTotals Totals(string name, List<AiUsage> calls) => new()
+        AiUsageTotals Totals(string name, List<AiUsageBucket> calls) => new()
         {
             Name = name,
-            Calls = calls.Count,
-            Refused = calls.Count(c => c.StopReason == "refusal"),
-            InputTokens = calls.Sum(c => (long)c.InputTokens),
-            OutputTokens = calls.Sum(c => (long)c.OutputTokens),
-            CacheReadTokens = calls.Sum(c => (long)c.CacheReadTokens),
-            CacheWriteTokens = calls.Sum(c => (long)c.CacheWriteTokens),
+            Calls = calls.Sum(c => c.Calls),
+            Refused = calls.Sum(c => c.Refused),
+            InputTokens = calls.Sum(c => c.InputTokens),
+            OutputTokens = calls.Sum(c => c.OutputTokens),
+            CacheReadTokens = calls.Sum(c => c.CacheReadTokens),
+            CacheWriteTokens = calls.Sum(c => c.CacheWriteTokens),
             EstimatedCostMicros = Cost(calls)
         };
 
@@ -128,9 +144,24 @@ public class GetAiUsage
             CacheWriteTokens = all.CacheWriteTokens,
             EstimatedCostMicros = all.EstimatedCostMicros,
             Unpriced = rows.Select(r => r.Model).Where(m => m != null && PriceFor(prices, m) == null).Distinct().Order().ToList(),
-            FirstCall = rows.Count > 0 ? rows.Min(r => r.DateCreated) : null,
-            LastCall = rows.Count > 0 ? rows.Max(r => r.DateCreated) : null,
+            FirstCall = rows.Count > 0 ? rows.Min(r => r.FirstCall) : null,
+            LastCall = rows.Count > 0 ? rows.Max(r => r.LastCall) : null,
             ByTask = rows.GroupBy(r => r.Task ?? "other").OrderBy(g => g.Key).Select(g => Totals(g.Key, g.ToList())).ToList()
         };
+    }
+
+    /// <summary>The totals of a project's calls for one task on one model</summary>
+    public class AiUsageBucket
+    {
+        public string Task { get; set; }
+        public string Model { get; set; }
+        public int Calls { get; set; }
+        public int Refused { get; set; }
+        public long InputTokens { get; set; }
+        public long OutputTokens { get; set; }
+        public long CacheReadTokens { get; set; }
+        public long CacheWriteTokens { get; set; }
+        public DateTime FirstCall { get; set; }
+        public DateTime LastCall { get; set; }
     }
 }

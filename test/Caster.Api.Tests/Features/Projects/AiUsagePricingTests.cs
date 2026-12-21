@@ -54,9 +54,9 @@ public class AiUsagePricingTests
             .Build()
             .GetSection("Ai")
             .Get<AiOptions>();
-        List<AiUsage> rows =
+        List<GetAiUsage.AiUsageBucket> rows =
         [
-            new() { Task = AiTasks.Terraform, Model = "us.anthropic.claude-sonnet-5-5", InputTokens = 45565, OutputTokens = 39573, DateCreated = DateTime.UtcNow }
+            new() { Task = AiTasks.Terraform, Model = "us.anthropic.claude-sonnet-5-5", Calls = 1, InputTokens = 45565, OutputTokens = 39573, FirstCall = DateTime.UtcNow, LastCall = DateTime.UtcNow }
         ];
 
         var summary = GetAiUsage.Summarize(Guid.NewGuid(), "p", rows, options.Prices);
@@ -85,10 +85,10 @@ public class AiUsagePricingTests
     public void Summarize_rounds_to_millionths_and_puts_an_untagged_call_under_other()
     {
         var prices = new Dictionary<string, AiPrice> { ["m"] = new() { InputPerMillion = 3, OutputPerMillion = 15 } };
-        List<AiUsage> rows =
+        List<GetAiUsage.AiUsageBucket> rows =
         [
-            new() { Task = null, Model = "m", InputTokens = 1, OutputTokens = 0, DateCreated = DateTime.UtcNow },
-            new() { Task = AiTasks.Design, Model = "m", InputTokens = 0, OutputTokens = 1, DateCreated = DateTime.UtcNow }
+            new() { Task = null, Model = "m", Calls = 1, InputTokens = 1, OutputTokens = 0, FirstCall = DateTime.UtcNow, LastCall = DateTime.UtcNow },
+            new() { Task = AiTasks.Design, Model = "m", Calls = 1, InputTokens = 0, OutputTokens = 1, FirstCall = DateTime.UtcNow, LastCall = DateTime.UtcNow }
         ];
 
         var summary = GetAiUsage.Summarize(Guid.NewGuid(), "p", rows, prices);
