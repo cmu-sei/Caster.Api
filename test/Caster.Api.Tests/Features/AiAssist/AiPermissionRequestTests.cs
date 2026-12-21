@@ -30,7 +30,7 @@ public class AiPermissionRequestTests(DatabaseFixture fixture, AiAppFactory fact
         { "POST", "api/directories/{dir}/files/ai-draft", """{"prompt":"x"}""" },
         { "POST", "api/directories/{dir}/files/ai-draft/brief", """{"brief":{"title":"x"}}""" },
         { "POST", "api/directories/{dir}/ai-assist", """{"prompt":"x"}""" },
-        { "POST", "api/directories/{dir}/ai-assist/apply", """{"changes":[{}]}""" },
+        { "POST", "api/directories/{dir}/ai-assist/apply", """{"changes":[{"op":"file.add","fileName":"x.tf","content":"# x"}]}""" },
     };
 
     /// <summary>Someone who can edit the project is still refused every AI route without UseAI.</summary>
