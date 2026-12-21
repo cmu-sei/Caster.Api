@@ -103,4 +103,43 @@ public class AiTerraformDraftApplyRaceTests(DatabaseFixture fixture, DeletingLoc
         Assert.Equal("# saved by someone else\n", (await db.Files.SingleAsync(f => f.Id == main.Id, Ct)).Content);
         Assert.False(await db.Files.AnyAsync(f => f.DirectoryId == directory.Id && f.Name == "new.tf", Ct));
     }
+
+    /// <summary>
+    /// A rename keeps the content, so the content hash still matches; saving the draft would put the old name back. The
+    /// whole draft is refused instead, whether the rename landed before the request or between the load and the lock.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Apply_saves_nothing_when_a_replaced_file_was_renamed(bool afterTheLoad)
+    {
+        var (project, directory, main) = await Seed();
+        var actor = await Actor().OnProject(project, [ProjectPermission.EditProject]).SeedAsync();
+        void Rename(System.Guid id)
+        {
+            using var other = NewContext();
+            other.Files.Single(f => f.Id == id).Name = "compute.tf";
+            other.SaveChanges();
+        }
+        if (afterTheLoad)
+            Hooked.Locks.BeforeFileLock = Rename;
+        else
+            Rename(main.Id);
+
+        try
+        {
+            var response = await Apply(actor, directory, main);
+
+            await AssertProblem(HttpStatusCode.Conflict, response);
+        }
+        finally
+        {
+            Hooked.Locks.BeforeFileLock = null;
+        }
+
+        await using var db = NewContext();
+        var stored = await db.Files.SingleAsync(f => f.Id == main.Id, Ct);
+        Assert.Equal(("compute.tf", "# what the draft saw\n"), (stored.Name, stored.Content));
+        Assert.False(await db.Files.AnyAsync(f => f.DirectoryId == directory.Id && f.Name == "new.tf", Ct));
+    }
 }

@@ -118,8 +118,9 @@ public class ApplyAiDraft
                             throw new ConflictException($"{file.Name} is being edited by another user.");
                         if (file.AdministrativelyLocked && !canLock)
                             throw new FileAdminLockedException();
-                        if (file.Name != change.Name && directoryFiles.Any(f => f.Id != file.Id && f.Name == change.Name))
-                            throw new ConflictException($"This Directory already has a file named {change.Name}.");
+                        // a draft never renames a file, so a different name is a rename made since; saving would undo it
+                        if (file.Name != change.Name)
+                            throw new ConflictException($"{change.Name} has been renamed to {file.Name} since the draft was written. Draft again.");
                         saved.Add(file);
                     }
                     else if (directoryFiles.Any(f => f.Name == change.Name))
@@ -138,7 +139,6 @@ public class ApplyAiDraft
                         var heldBefore = file.LockedById == userId;
                         if (!heldBefore)
                             file.Lock(userId, canLock);
-                        file.Name = change.Name;
                         file.Content = change.Content;
                         file.Save(userId, canLock);
                         if (!heldBefore)
