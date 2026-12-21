@@ -65,7 +65,7 @@ public class DraftWithAi
         }
     }
 
-    public class Handler(ICasterAuthorizationService authorizationService, CasterContext dbContext, IAiModelClient aiModelClient, AiOptions aiOptions, TerraformOptions terraformOptions, IInventoryService inventoryService, IAiTaskContext aiTask) : BaseHandler<Command, AiDesignDraft>
+    public class Handler(ICasterAuthorizationService authorizationService, CasterContext dbContext, IAiModelClient aiModelClient, AiOptions aiOptions, TerraformOptions terraformOptions, AiRunEnvironment runEnvironment, IAiTaskContext aiTask) : BaseHandler<Command, AiDesignDraft>
     {
         public override async Task<bool> Authorize(Command request, CancellationToken cancellationToken) =>
             await authorizationService.Authorize<Directory>(request.DirectoryId, [SystemPermission.EditProjects], [ProjectPermission.EditProject], cancellationToken)
@@ -78,7 +78,7 @@ public class DraftWithAi
 
             var warnings = new List<string>();
             var hypervisors = AiDesignDraftBuilder.ResolveHypervisors(
-                Domain.Models.Hypervisors.Configured(terraformOptions), request.Hypervisors, warnings);
+                await runEnvironment.HypervisorsAsync(request.DirectoryId, cancellationToken), request.Hypervisors, warnings);
 
             var catalog = await LoadCatalog(hypervisors, cancellationToken);
             if (catalog.Count == 0)
@@ -86,7 +86,7 @@ public class DraftWithAi
                     ? "There are no module versions that Terraform runs can download. Import modules first."
                     : $"There are no module versions for {string.Join(" or ", hypervisors)} that Terraform runs can download.");
 
-            var inventory = await AiInventory.ForCaller(authorizationService, inventoryService, hypervisors, cancellationToken);
+            var inventory = await runEnvironment.InventoryAsync(request.DirectoryId, hypervisors, cancellationToken);
             aiTask.Use(AiTasks.Design, request.DirectoryId);
             var input = await aiModelClient.InvokeToolAsync(
                 AiDesignDraftBuilder.BuildSystemPrompt(catalog, hypervisors, inventory.BuildPromptSection()),

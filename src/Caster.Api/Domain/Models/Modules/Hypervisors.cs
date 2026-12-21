@@ -4,8 +4,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Text.RegularExpressions;
-using Caster.Api.Infrastructure.Options;
 
 namespace Caster.Api.Domain.Models;
 
@@ -66,26 +64,15 @@ public static class Hypervisors
     }
 
     /// <summary>
-    /// The hypervisors Terraform runs have an endpoint for, in <see cref="All"/> order,
-    /// resolved as runs resolve their environment: a Terraform:EnvironmentVariables:Direct
-    /// value wins, otherwise Caster's own value when InheritAll is on or an Inherit pattern
-    /// (a regular expression) matches the name.
+    /// The hypervisors Terraform runs have an endpoint for, in <see cref="All"/> order, from the names of the
+    /// environment variables a run gets (<see cref="Services.Terraform.ITerraformEnvironmentBuilder.GetVariableNamesAsync"/>),
+    /// so an endpoint a project's Environment Set supplies counts as much as a global one.
     /// </summary>
-    public static string[] Configured(TerraformOptions options, Func<string, string> environment = null)
+    public static string[] Configured(IEnumerable<string> runVariableNames)
     {
-        environment ??= Environment.GetEnvironmentVariable;
-        var env = options?.EnvironmentVariables ?? new EnvironmentVariableOptions();
-        var inherit = (env.Inherit ?? []).Select(p => new Regex(p)).ToArray();
-
-        string Value(string variable)
-        {
-            if (env.Direct != null && env.Direct.TryGetValue(variable, out var direct))
-                return direct;
-            return env.InheritAll || inherit.Any(r => r.IsMatch(variable)) ? environment(variable) : null;
-        }
-
+        var names = (runVariableNames ?? []).ToHashSet(StringComparer.Ordinal);
         return Endpoints
-            .Where(e => !string.IsNullOrWhiteSpace(Value(e.Variable)))
+            .Where(e => names.Contains(e.Variable))
             .Select(e => e.Hypervisor)
             .ToArray();
     }
@@ -94,27 +81,13 @@ public static class Hypervisors
     private static readonly string[] ProviderVariablePrefixes = ["PROXMOX_VE_", "VSPHERE_"];
 
     /// <summary>
-    /// The names, never the values, of the provider environment variables Terraform runs get, resolved as
-    /// <see cref="Configured"/> resolves them. A provider block can leave these settings out.
+    /// The names, never the values, of the provider environment variables a run gets, from the names of all it gets.
+    /// A provider block can leave these settings out.
     /// </summary>
-    public static string[] ProviderVariables(TerraformOptions options, IDictionary<string, string> environment = null)
-    {
-        environment ??= System.Environment.GetEnvironmentVariables()
-            .Cast<System.Collections.DictionaryEntry>()
-            .ToDictionary(e => e.Key.ToString(), e => e.Value?.ToString());
-        var env = options?.EnvironmentVariables ?? new EnvironmentVariableOptions();
-        var inherit = (env.Inherit ?? []).Select(p => new Regex(p)).ToArray();
-        var direct = env.Direct ?? [];
-
-        var inherited = environment
-            .Where(e => !direct.ContainsKey(e.Key) && (env.InheritAll || inherit.Any(r => r.IsMatch(e.Key))))
-            .Select(e => (e.Key, e.Value));
-        return direct.Select(d => (d.Key, d.Value))
-            .Concat(inherited)
-            .Where(e => !string.IsNullOrWhiteSpace(e.Value) && ProviderVariablePrefixes.Any(p => e.Key.StartsWith(p, StringComparison.Ordinal)))
-            .Select(e => e.Key)
+    public static string[] ProviderVariables(IEnumerable<string> runVariableNames) =>
+        (runVariableNames ?? [])
+            .Where(n => ProviderVariablePrefixes.Any(p => n.StartsWith(p, StringComparison.Ordinal)))
             .Distinct()
             .Order(StringComparer.Ordinal)
             .ToArray();
-    }
 }

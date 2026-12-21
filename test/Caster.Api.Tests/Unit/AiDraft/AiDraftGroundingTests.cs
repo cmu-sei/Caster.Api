@@ -11,6 +11,8 @@ using System.Threading.Tasks;
 using Caster.Api.Domain.Models;
 using Caster.Api.Domain.Services;
 using Caster.Api.Domain.Services.Inventory;
+using Caster.Api.Domain.Services.Terraform;
+using Caster.Api.Features.Inventory;
 using Caster.Api.Features.Designs;
 using Caster.Api.Features.Files;
 using Caster.Api.Infrastructure.Authorization;
@@ -65,29 +67,42 @@ public class AiDraftGroundingTests(DatabaseFixture fixture) : DatabaseTestBase(f
             });
     }
 
-    private void MayViewInfrastructure(bool allowed) =>
-        _authorization.Authorize(Arg.Is<SystemPermission[]>(p => p.Contains(SystemPermission.ViewInfrastructure)), Arg.Any<CancellationToken>()).Returns(allowed);
+    // ViewInfrastructure reads any project's inventory; without it, and without ViewProject, the project's is not shown
+    private void MayReadProjectInventory(bool allowed) =>
+        _authorization.GetSystemPermissions().Returns(allowed ? [SystemPermission.ViewInfrastructure] : []);
 
-    private async Task<Directory> SeedDirectory(string providerContent = ProxmoxProvider)
+    // the run environment of the drafts: the names of the variables runs get, and the project's assigned connections
+    private AiRunEnvironment Run(IReadOnlyList<string> runVariables = null, IInventoryService inventory = null)
+    {
+        inventory ??= _inventory;
+        var builder = Substitute.For<ITerraformEnvironmentBuilder>();
+        builder.GetVariableNamesAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>()).Returns(runVariables ?? []);
+        return new AiRunEnvironment(Db, builder, new ProjectInventoryConnections(Db, inventory, _authorization), inventory);
+    }
+
+    /// <param name="connections">The inventory connections assigned to the project; "default" when none are named.</param>
+    private async Task<Directory> SeedDirectory(string providerContent = ProxmoxProvider, params string[] connections)
     {
         var project = TestData.Project();
         var parent = TestData.Directory(project, "range");
         var directory = TestData.Directory(project, "lab", parent);
         await Seed(project, parent, directory, TestData.File(parent, "provider.tf", providerContent));
+        foreach (var name in connections.Length == 0 ? ["default"] : connections)
+            await Seed(new ProjectInventoryConnection { ProjectId = project.Id, ConnectionName = name, NormalizedConnectionName = ProjectInventoryConnection.Normalize(name) });
         return directory;
     }
 
-    private FilesDraftWithAi.Drafter Drafter(TerraformOptions terraform = null) =>
-        new(_authorization, Db, _model, new AiOptions { Enabled = true }, terraform ?? new TerraformOptions(), _inventory);
+    private FilesDraftWithAi.Drafter Drafter(IReadOnlyList<string> runVariables = null, IInventoryService inventory = null) =>
+        new(Db, _model, new AiOptions { Enabled = true }, new TerraformOptions(), Run(runVariables, inventory));
 
     [Fact]
-    public async Task A_caller_holding_ViewInfrastructure_gets_a_draft_grounded_in_the_hypervisors_inventory()
+    public async Task A_caller_who_can_read_the_projects_inventory_gets_a_draft_grounded_in_it()
     {
         var directory = await SeedDirectory();
-        MayViewInfrastructure(true);
+        MayReadProjectInventory(true);
         Answers(Answer);
 
-        var draft = await new FilesDraftWithAi.Handler(_authorization, Db, _model, new AiOptions { Enabled = true }, new TerraformOptions(), _inventory, _task)
+        var draft = await new FilesDraftWithAi.Handler(_authorization, Db, _model, new AiOptions { Enabled = true }, new TerraformOptions(), Run(), _task)
             .HandleRequest(new FilesDraftWithAi.Command { DirectoryId = directory.Id, Prompt = "a web server in a DMZ" }, Ct);
 
         Assert.Equal(AiTasks.Terraform, _calledFor);
@@ -106,10 +121,10 @@ public class AiDraftGroundingTests(DatabaseFixture fixture) : DatabaseTestBase(f
     }
 
     [Fact]
-    public async Task A_caller_without_ViewInfrastructure_gets_a_draft_that_was_not_grounded_and_says_why()
+    public async Task A_caller_who_cannot_read_the_projects_inventory_gets_a_draft_that_was_not_grounded_and_says_why()
     {
         var directory = await SeedDirectory();
-        MayViewInfrastructure(false);
+        MayReadProjectInventory(false);
         Answers(Answer);
 
         var draft = await Drafter().Draft(directory.Id, "a web server", null, [], null, Ct);
@@ -117,7 +132,7 @@ public class AiDraftGroundingTests(DatabaseFixture fixture) : DatabaseTestBase(f
         Assert.DoesNotContain("Infrastructure inventory:", _system);
         Assert.DoesNotContain("ubuntu-22", _system);
         Assert.False(draft.Inventory.Checked);
-        Assert.Contains("ViewInfrastructure", draft.Inventory.Reason);
+        Assert.Contains("ViewProject", draft.Inventory.Reason);
         Assert.Empty(draft.Inventory.Unknown);
         Assert.DoesNotContain(draft.Warnings, w => w.Contains("inventory"));
     }
@@ -126,7 +141,7 @@ public class AiDraftGroundingTests(DatabaseFixture fixture) : DatabaseTestBase(f
     public async Task A_directory_on_vSphere_is_not_grounded_in_a_Proxmox_inventory()
     {
         var directory = await SeedDirectory("provider \"vsphere\" {}\n");
-        MayViewInfrastructure(true);
+        MayReadProjectInventory(true);
         Answers(Answer);
 
         var draft = await Drafter().Draft(directory.Id, "a web server", null, [], null, Ct);
@@ -140,11 +155,9 @@ public class AiDraftGroundingTests(DatabaseFixture fixture) : DatabaseTestBase(f
     public async Task The_requested_hypervisor_wins_over_the_files()
     {
         var directory = await SeedDirectory("provider \"vsphere\" {}\n");
-        MayViewInfrastructure(true);
+        MayReadProjectInventory(true);
         Answers(Answer);
-        var terraform = new TerraformOptions { EnvironmentVariables = new EnvironmentVariableOptions { Direct = new() { ["PROXMOX_VE_ENDPOINT"] = "https://pve.test:8006" } } };
-
-        var draft = await Drafter(terraform).Draft(directory.Id, "a web server", null, [Hypervisors.Proxmox], null, Ct);
+        var draft = await Drafter(["PROXMOX_VE_ENDPOINT"]).Draft(directory.Id, "a web server", null, [Hypervisors.Proxmox], null, Ct);
 
         Assert.True(draft.Inventory.Checked);
         Assert.Contains("ubuntu-22", _system);
@@ -154,11 +167,11 @@ public class AiDraftGroundingTests(DatabaseFixture fixture) : DatabaseTestBase(f
     public async Task An_unreachable_inventory_degrades_to_an_ungrounded_draft()
     {
         var directory = await SeedDirectory();
-        MayViewInfrastructure(true);
+        MayReadProjectInventory(true);
         Answers(Answer);
         var unreachable = AiInventoryTests.Service(("default", InfrastructureProviders.Proxmox, InventorySnapshot.AllUnavailable("Could not reach pve.test")));
 
-        var draft = await new FilesDraftWithAi.Drafter(_authorization, Db, _model, new AiOptions { Enabled = true }, new TerraformOptions(), unreachable)
+        var draft = await Drafter(inventory: unreachable)
             .Draft(directory.Id, "a web server", null, [], null, Ct);
 
         Assert.False(draft.Inventory.Checked);
@@ -170,7 +183,7 @@ public class AiDraftGroundingTests(DatabaseFixture fixture) : DatabaseTestBase(f
     public async Task A_brief_is_drafted_from_its_rendering_and_checked_for_what_it_asks()
     {
         var directory = await SeedDirectory();
-        MayViewInfrastructure(true);
+        MayReadProjectInventory(true);
         Answers(Answer);
         var brief = new AiScenarioBrief
         {
@@ -181,7 +194,7 @@ public class AiDraftGroundingTests(DatabaseFixture fixture) : DatabaseTestBase(f
             Attacker = new AiBriefAttacker { EntryPoint = "kali" }
         };
 
-        var draft = await new DraftWithAiFromBrief.Handler(_authorization, Db, _model, new AiOptions { Enabled = true }, new TerraformOptions(), _inventory, _task)
+        var draft = await new DraftWithAiFromBrief.Handler(_authorization, Db, _model, new AiOptions { Enabled = true }, new TerraformOptions(), Run(), _task)
             .HandleRequest(new DraftWithAiFromBrief.Command { DirectoryId = directory.Id, Brief = brief, Instructions = "Reuse the range's provider." }, Ct);
 
         Assert.Equal(AiTasks.Brief, _calledFor);
@@ -208,11 +221,9 @@ public class AiDraftGroundingTests(DatabaseFixture fixture) : DatabaseTestBase(f
         version.Variables.Add(new ModuleVariable { Name = "template_id", VariableType = "number" });
         module.Versions.Add(version);
         await Seed(module);
-        MayViewInfrastructure(true);
+        MayReadProjectInventory(true);
         Answers($$$"""{"designName":"lab","summary":"s","modules":[{"moduleId":"{{{module.Id}}}","name":"web","values":{"template_id":"9100"}}]}""");
-        var terraform = new TerraformOptions { EnvironmentVariables = new EnvironmentVariableOptions { Direct = new() { ["PROXMOX_VE_ENDPOINT"] = "https://pve.test:8006" } } };
-
-        var draft = await new DesignsDraftWithAi.Handler(_authorization, Db, _model, new AiOptions { Enabled = true }, terraform, _inventory, _task)
+        var draft = await new DesignsDraftWithAi.Handler(_authorization, Db, _model, new AiOptions { Enabled = true }, new TerraformOptions(), Run(["PROXMOX_VE_ENDPOINT"]), _task)
             .HandleRequest(new DesignsDraftWithAi.Command { DirectoryId = directory.Id, Prompt = "a web server" }, Ct);
 
         Assert.Equal(AiTasks.Design, _calledFor);
@@ -221,5 +232,62 @@ public class AiDraftGroundingTests(DatabaseFixture fixture) : DatabaseTestBase(f
         Assert.Contains("- ubuntu-22 (vmid 9000", _system);
         Assert.Equal("9100", Assert.Single(draft.Inventory.Unknown).Name);
         Assert.Contains(draft.Warnings, w => w.StartsWith("web.template_id: template vmid 9100 is not in the Proxmox inventory"));
+    }
+
+    /// <summary>
+    /// The inventory is the project's: a template that exists only on a cluster the project is not assigned is not taken
+    /// for one it can use, even for a caller who can read every connection.
+    /// </summary>
+    [Fact]
+    public async Task A_template_on_a_connection_the_project_is_not_assigned_is_not_found()
+    {
+        var directory = await SeedDirectory(ProxmoxProvider, "cluster-a");
+        MayReadProjectInventory(true);
+        Answers(Answer);
+        var inventory = AiInventoryTests.Service(
+            ("cluster-a", InfrastructureProviders.Proxmox, AiInventoryTests.Snapshot()),
+            ("cluster-b", InfrastructureProviders.Proxmox, AiInventoryTests.Proxmox()));
+
+        var draft = await Drafter(inventory: inventory).Draft(directory.Id, "a web server", null, [], null, Ct);
+
+        Assert.True(draft.Inventory.Checked);
+        Assert.DoesNotContain("cluster-b", _system);
+        Assert.DoesNotContain(draft.Inventory.Found, f => f.Kind == AiInventoryKind.Template && f.Name == "9000");
+        Assert.Contains(draft.Inventory.Unknown, f => f.Kind == AiInventoryKind.Template && f.Name == "9000");
+    }
+
+    [Fact]
+    public async Task A_project_with_no_connection_assigned_gets_a_draft_that_was_not_grounded_and_says_why()
+    {
+        var project = TestData.Project();
+        var directory = TestData.Directory(project, "lab");
+        await Seed(project, directory, TestData.File(directory, "provider.tf", ProxmoxProvider));
+        MayReadProjectInventory(true);
+        Answers(Answer);
+
+        var draft = await Drafter().Draft(directory.Id, "a web server", null, [], null, Ct);
+
+        Assert.False(draft.Inventory.Checked);
+        Assert.Contains(ProjectInventoryConnections.NoConnection, draft.Inventory.Reason);
+        Assert.DoesNotContain("ubuntu-22", _system);
+    }
+
+    /// <summary>
+    /// Proxmox is configured globally and the project gets vSphere through an Environment Set: a draft may build on
+    /// vSphere, and the model is told the names of the vSphere variables runs get.
+    /// </summary>
+    [Fact]
+    public async Task A_hypervisor_an_Environment_Set_supplies_can_be_drafted_for()
+    {
+        var directory = await SeedDirectory("");
+        MayReadProjectInventory(true);
+        Answers(Answer);
+
+        var draft = await Drafter(["PROXMOX_VE_ENDPOINT", "VSPHERE_PASSWORD", "VSPHERE_SERVER", "VSPHERE_USER"])
+            .Draft(directory.Id, "a web server", null, [Hypervisors.VSphere], null, Ct);
+
+        Assert.NotNull(draft);
+        Assert.Contains("VSPHERE_SERVER", _system);
+        Assert.Contains("VSPHERE_PASSWORD", _system);
     }
 }

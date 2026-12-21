@@ -118,7 +118,7 @@ public class DraftWithAiFromBrief
         }
     }
 
-    public class Handler(ICasterAuthorizationService authorizationService, CasterContext dbContext, IAiModelClient aiModelClient, AiOptions aiOptions, TerraformOptions terraformOptions, IInventoryService inventoryService, IAiTaskContext aiTask) : BaseHandler<Command, AiTerraformDraft>
+    public class Handler(ICasterAuthorizationService authorizationService, CasterContext dbContext, IAiModelClient aiModelClient, AiOptions aiOptions, TerraformOptions terraformOptions, AiRunEnvironment runEnvironment, IAiTaskContext aiTask) : BaseHandler<Command, AiTerraformDraft>
     {
         public override async Task<bool> Authorize(Command request, CancellationToken cancellationToken) =>
             await authorizationService.Authorize<Directory>(request.DirectoryId, [SystemPermission.EditProjects], [ProjectPermission.EditProject], cancellationToken)
@@ -129,7 +129,7 @@ public class DraftWithAiFromBrief
         public override Task<AiTerraformDraft> HandleRequest(Command request, CancellationToken cancellationToken)
         {
             aiTask.Use(AiTasks.Brief, request.DirectoryId);
-            return new DraftWithAi.Drafter(authorizationService, dbContext, aiModelClient, aiOptions, terraformOptions, inventoryService)
+            return new DraftWithAi.Drafter(dbContext, aiModelClient, aiOptions, terraformOptions, runEnvironment)
                 .Draft(
                     request.DirectoryId,
                     AiScenarioBriefPrompt.Build(request.Brief, request.Instructions),

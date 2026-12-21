@@ -65,6 +65,7 @@ public class Ask
         AiOptions aiOptions,
         TerraformOptions terraformOptions,
         ITerraformService terraformService,
+        Designs.AiRunEnvironment runEnvironment,
         IAiTaskContext aiTask) : BaseHandler<Command, AiAssistResult>
     {
         // whoever can read and change the Directory's files may ask; nobody else reaches the model
@@ -80,7 +81,8 @@ public class Ask
                 throw new ConflictException("AI drafting is not enabled on this server.");
             aiTask.Use(AiTasks.Assist, request.DirectoryId);
 
-            var state = await AiAssistState.LoadAsync(dbContext, terraformService, terraformOptions, request.DirectoryId, request.WorkspaceId, cancellationToken);
+            var providerVariables = await runEnvironment.ProviderVariablesAsync(request.DirectoryId, cancellationToken);
+            var state = await AiAssistState.LoadAsync(dbContext, terraformService, terraformOptions, providerVariables, request.DirectoryId, request.WorkspaceId, cancellationToken);
             var input = await aiModelClient.InvokeToolAsync(
                 AiAssistBuilder.SystemPrompt,
                 AiAssistBuilder.BuildUserPrompt(request.Prompt, request.History, state),

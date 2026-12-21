@@ -34,17 +34,17 @@ public class GetAiDraftOptions
         }
     }
 
-    public class Handler(ICasterAuthorizationService authorizationService, AiOptions aiOptions, TerraformOptions terraformOptions) : BaseHandler<Query, AiDesignDraftOptions>
+    public class Handler(ICasterAuthorizationService authorizationService, AiOptions aiOptions, AiRunEnvironment runEnvironment) : BaseHandler<Query, AiDesignDraftOptions>
     {
         public override async Task<bool> Authorize(Query request, CancellationToken cancellationToken) =>
             await authorizationService.Authorize<Directory>(request.DirectoryId, [SystemPermission.EditProjects], [ProjectPermission.EditProject], cancellationToken)
             && await authorizationService.Authorize([SystemPermission.UseAI], cancellationToken);
 
-        public override Task<AiDesignDraftOptions> HandleRequest(Query request, CancellationToken cancellationToken) =>
-            Task.FromResult(new AiDesignDraftOptions
+        public override async Task<AiDesignDraftOptions> HandleRequest(Query request, CancellationToken cancellationToken) =>
+            new()
             {
                 Enabled = aiOptions.Enabled,
-                ConfiguredHypervisors = Hypervisors.Configured(terraformOptions)
-            });
+                ConfiguredHypervisors = await runEnvironment.HypervisorsAsync(request.DirectoryId, cancellationToken)
+            };
     }
 }

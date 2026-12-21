@@ -66,7 +66,7 @@ public class DraftWithAi
         }
     }
 
-    public class Handler(ICasterAuthorizationService authorizationService, CasterContext dbContext, IAiModelClient aiModelClient, AiOptions aiOptions, TerraformOptions terraformOptions, IInventoryService inventoryService, IAiTaskContext aiTask) : BaseHandler<Command, AiTerraformDraft>
+    public class Handler(ICasterAuthorizationService authorizationService, CasterContext dbContext, IAiModelClient aiModelClient, AiOptions aiOptions, TerraformOptions terraformOptions, AiRunEnvironment runEnvironment, IAiTaskContext aiTask) : BaseHandler<Command, AiTerraformDraft>
     {
         public override async Task<bool> Authorize(Command request, CancellationToken cancellationToken) =>
             await authorizationService.Authorize<Directory>(request.DirectoryId, [SystemPermission.EditProjects], [ProjectPermission.EditProject], cancellationToken)
@@ -77,7 +77,7 @@ public class DraftWithAi
         public override Task<AiTerraformDraft> HandleRequest(Command request, CancellationToken cancellationToken)
         {
             aiTask.Use(AiTasks.Terraform, request.DirectoryId);
-            return new Drafter(authorizationService, dbContext, aiModelClient, aiOptions, terraformOptions, inventoryService)
+            return new Drafter(dbContext, aiModelClient, aiOptions, terraformOptions, runEnvironment)
                 .Draft(request.DirectoryId, request.Prompt, request.FileId, request.Hypervisors, expected: null, cancellationToken);
         }
     }
@@ -85,7 +85,7 @@ public class DraftWithAi
     /// <summary>
     /// Drafts Terraform for a Directory from a request in words, which the free-text and brief routes both build.
     /// </summary>
-    public class Drafter(ICasterAuthorizationService authorizationService, CasterContext dbContext, IAiModelClient aiModelClient, AiOptions aiOptions, TerraformOptions terraformOptions, IInventoryService inventoryService)
+    public class Drafter(CasterContext dbContext, IAiModelClient aiModelClient, AiOptions aiOptions, TerraformOptions terraformOptions, AiRunEnvironment runEnvironment)
     {
         public async Task<AiTerraformDraft> Draft(Guid directoryId, string prompt, Guid? fileId, IReadOnlyList<string> requestedHypervisors, AiTopologyExpectations expected, CancellationToken cancellationToken)
         {
@@ -103,11 +103,12 @@ public class DraftWithAi
                 throw new ConflictException("This Directory and its parents hold too much Terraform to send in one draft. Draft from a smaller Directory.");
 
             var warnings = new List<string>();
-            var hypervisors = ResolveHypervisors(files, requestedHypervisors, warnings);
-            var inventory = await AiInventory.ForCaller(authorizationService, inventoryService, hypervisors, cancellationToken);
+            var configured = await runEnvironment.HypervisorsAsync(directoryId, cancellationToken);
+            var hypervisors = ResolveHypervisors(files, configured, requestedHypervisors, warnings);
+            var inventory = await runEnvironment.InventoryAsync(directoryId, hypervisors, cancellationToken);
             var catalog = await LoadCatalog(hypervisors, cancellationToken);
             var input = await aiModelClient.InvokeToolAsync(
-                AiTerraformDraftBuilder.BuildSystemPrompt(catalog, inventory.BuildPromptSection(), Domain.Models.Hypervisors.ProviderVariables(terraformOptions)),
+                AiTerraformDraftBuilder.BuildSystemPrompt(catalog, inventory.BuildPromptSection(), await runEnvironment.ProviderVariablesAsync(directoryId, cancellationToken)),
                 AiTerraformDraftBuilder.BuildUserPrompt(prompt, files, await LoadDesigns(directoryId, cancellationToken), focus),
                 AiTerraformDraftBuilder.ToolName,
                 AiTerraformDraftBuilder.ToolDescription,
@@ -122,16 +123,15 @@ public class DraftWithAi
         }
 
         // the request's hypervisors, else the ones the Directory's Terraform uses, else the configured ones
-        private string[] ResolveHypervisors(IReadOnlyList<AiContextFile> files, IReadOnlyList<string> requested, List<string> warnings)
+        private static string[] ResolveHypervisors(IReadOnlyList<AiContextFile> files, string[] configured, IReadOnlyList<string> requested, List<string> warnings)
         {
             if (requested?.Count > 0)
-                return AiDesignDraftBuilder.ResolveHypervisors(Domain.Models.Hypervisors.Configured(terraformOptions), requested, warnings);
+                return AiDesignDraftBuilder.ResolveHypervisors(configured, requested, warnings);
 
             var used = AiTerraformReferences.DetectHypervisors(files.Select(f => f.Content));
             if (used.Length > 0)
                 return used;
 
-            var configured = Domain.Models.Hypervisors.Configured(terraformOptions);
             return configured.Length > 0 ? configured : null;
         }
 

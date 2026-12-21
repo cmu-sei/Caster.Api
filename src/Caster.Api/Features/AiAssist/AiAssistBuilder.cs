@@ -65,8 +65,9 @@ public class AiAssistState
 
     public IEnumerable<AiContextFile> Editable => Files.Where(f => f.Editable);
 
+    /// <param name="providerVariables">The names of the provider variables a run in the Directory gets (<see cref="AiRunEnvironment"/>).</param>
     public static async Task<AiAssistState> LoadAsync(CasterContext db, ITerraformService terraformService, TerraformOptions terraformOptions,
-        Guid directoryId, Guid? workspaceId, CancellationToken ct)
+        string[] providerVariables, Guid directoryId, Guid? workspaceId, CancellationToken ct)
     {
         var directory = await db.Directories.AsNoTracking().SingleAsync(d => d.Id == directoryId, ct);
         var pathIds = directory.PathIds();
@@ -164,7 +165,7 @@ public class AiAssistState
             Designs = designs.Select(DescribeDesign).ToList(),
             Versions = terraformService.GetVersions()?.OrderBy(v => v, VersionOrder).ToArray() ?? [],
             DefaultVersion = terraformOptions.DefaultVersion,
-            ProviderVariables = Hypervisors.ProviderVariables(terraformOptions)
+            ProviderVariables = providerVariables ?? []
         };
     }
 

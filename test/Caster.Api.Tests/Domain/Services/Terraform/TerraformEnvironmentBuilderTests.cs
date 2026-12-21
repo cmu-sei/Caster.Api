@@ -362,6 +362,75 @@ public class TerraformEnvironmentBuilderTests(DatabaseFixture fixture) : Databas
         Assert.DoesNotContain(Secret, line);
     }
 
+    // ---- the names a draft is told ---------------------------------------------------------------
+
+    /// <summary>
+    /// Proxmox is configured globally and the project gets vSphere through an Environment Set: the names a run in the
+    /// project gets hold both endpoints, by name only, and no Terraform-variable entry.
+    /// </summary>
+    [Fact]
+    public async Task Names_hold_the_global_variables_runs_get_and_the_projects_set_variables()
+    {
+        _options.EnvironmentVariables.Direct = new() { ["PROXMOX_VE_ENDPOINT"] = "https://pve:8006" };
+        var workspace = await SeedWorkspace(out var project);
+        var set = TestData.EnvironmentSet();
+        await Seed(
+            set,
+            TestData.PlainEntry(set, "VSPHERE_SERVER", "vc.example"),
+            TestData.SecretEntry(set, "VSPHERE_PASSWORD", Secret),
+            TestData.PlainEntry(set, "vsphere_datacenter", "\"dc\"", EnvironmentSetEntryKind.TerraformVariable),
+            TestData.ProjectEnvironmentSet(project, set));
+
+        var names = await Names(workspace.DirectoryId);
+
+        Assert.Equal(["PROXMOX_VE_ENDPOINT", "VSPHERE_PASSWORD", "VSPHERE_SERVER"], names.Where(n => n != "TF_IN_AUTOMATION"));
+        Assert.Equal(Hypervisors.All, Hypervisors.Configured(names));
+    }
+
+    /// <summary>Names follow the run rules: held-back and secret settings are left out, and an empty Direct value overrides.</summary>
+    [Fact]
+    public async Task Names_follow_the_rules_runs_inherit_by()
+    {
+        _options.EnvironmentVariables.InheritAll = true;
+        _options.EnvironmentVariables.Direct = new() { ["VSPHERE_SERVER"] = "" };
+        var workspace = await SeedWorkspace();
+
+        var names = await Names(workspace.DirectoryId);
+
+        Assert.Contains("PATH", names);
+        Assert.DoesNotContain("VSPHERE_SERVER", names);
+        Assert.DoesNotContain(ConnectionPassword, names);
+        Assert.DoesNotContain(AiApiKey, names);
+        Assert.DoesNotContain(Secret, names);
+    }
+
+    [Fact]
+    public async Task Names_leave_out_another_projects_sets_and_hold_a_groups()
+    {
+        var workspace = await SeedWorkspace(out var project);
+        var other = TestData.Project("Other");
+        var otherSet = TestData.EnvironmentSet("OtherSet");
+        var group = new ProjectGroup { Id = Guid.NewGuid(), Name = $"group-{Guid.NewGuid():N}" };
+        var groupSet = TestData.EnvironmentSet("GroupSet");
+        await Seed(
+            other, otherSet, group, groupSet,
+            TestData.PlainEntry(otherSet, "PROXMOX_VE_ENDPOINT", "https://other:8006"),
+            TestData.ProjectEnvironmentSet(other, otherSet),
+            TestData.PlainEntry(groupSet, "VSPHERE_SERVER", "vc.example"),
+            new ProjectGroupEnvironmentSet { Id = Guid.NewGuid(), ProjectGroupId = group.Id, EnvironmentSetId = groupSet.Id });
+        await ReadBack(async db =>
+        {
+            (await db.Projects.SingleAsync(x => x.Id == project.Id, Ct)).ProjectGroupId = group.Id;
+            await db.SaveChangesAsync(Ct);
+            return true;
+        });
+
+        var names = await Names(workspace.DirectoryId);
+
+        Assert.Contains("VSPHERE_SERVER", names);
+        Assert.DoesNotContain("PROXMOX_VE_ENDPOINT", names);
+    }
+
     /// <summary>A set assigned both directly and through the group reaches the run once.</summary>
     [Fact]
     public async Task A_groups_sets_reach_its_projects_runs_once()
@@ -414,6 +483,28 @@ public class TerraformEnvironmentBuilderTests(DatabaseFixture fixture) : Databas
 
     private Task<TerraformEnvironment> Build(Workspace workspace, params string[] baseline) =>
         Build(workspace, includeTerraformVariables: true, baseline);
+
+    private async Task<IReadOnlyList<string>> Names(Guid directoryId)
+    {
+        await using var provider = new ServiceCollection()
+            .AddScoped<CasterContext>(_ => NewContext())
+            .BuildServiceProvider();
+        return await Builder(provider).GetVariableNamesAsync(directoryId, Ct);
+    }
+
+    private TerraformEnvironmentBuilder Builder(ServiceProvider provider)
+    {
+        var monitor = Substitute.For<IOptionsMonitor<TerraformOptions>>();
+        monitor.CurrentValue.Returns(_options);
+        var regexService = new RegexService(monitor);
+        var apiEnvironment = new FakeApiEnvironment(_apiVariables);
+        return new TerraformEnvironmentBuilder(
+            provider.GetRequiredService<IServiceScopeFactory>(),
+            _options,
+            regexService,
+            apiEnvironment,
+            new EntryValues(new SecretSource(apiEnvironment, regexService), new InfrastructureConnectionCatalog(Infrastructure()), _options));
+    }
 
     private async Task<TerraformEnvironment> Build(Workspace workspace, bool includeTerraformVariables, params string[] baseline)
     {

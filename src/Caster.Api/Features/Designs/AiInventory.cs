@@ -11,6 +11,7 @@ using System.Threading.Tasks;
 using Caster.Api.Domain.Models;
 using Caster.Api.Domain.Services.Inventory;
 using Caster.Api.Infrastructure.Authorization;
+using Caster.Api.Features.Inventory;
 using Caster.Api.Infrastructure.Options;
 
 namespace Caster.Api.Features.Designs;
@@ -133,14 +134,22 @@ public class AiInventory
     public static AiInventory None(string reason) => new([], new AiInventoryGrounding { Checked = false, Reason = reason });
 
     /// <summary>
-    /// The inventory a draft is grounded in for the caller. The inventory routes need ViewInfrastructure, so a
-    /// caller without it gets none, rather than its names by way of the model.
+    /// The inventory a project's draft is grounded in: the connections assigned to the project, directly or through its
+    /// groups, by the rules of the project inventory routes. A caller who cannot read the project's inventory gets none,
+    /// rather than its names by way of the model; one who can read every connection still gets only the project's, so a
+    /// template on a cluster the project is not assigned is not taken for one it can use.
     /// </summary>
-    public static async Task<AiInventory> ForCaller(ICasterAuthorizationService authorizationService, IInventoryService service, IReadOnlyList<string> hypervisors, CancellationToken cancellationToken)
+    public static async Task<AiInventory> ForProject(ProjectInventoryConnections connections, IInventoryService service, Guid projectId, IReadOnlyList<string> hypervisors, CancellationToken cancellationToken)
     {
-        if (!await authorizationService.Authorize([SystemPermission.ViewInfrastructure], cancellationToken))
-            return None("Not checked against the infrastructure inventory: listing it needs the ViewInfrastructure permission.");
-        return Load(service, hypervisors);
+        if (!await connections.CanRead(projectId, cancellationToken))
+            return None("Not checked against the infrastructure inventory: reading the project's inventory needs ViewProject.");
+        var assigned = (await connections.GetAssigned(projectId, cancellationToken))
+            .Where(c => c.Status != InventoryConnectionStatus.Missing)
+            .Select(c => c.Name)
+            .ToList();
+        if (assigned.Count == 0)
+            return None($"Not checked against the infrastructure inventory: {ProjectInventoryConnections.NoConnection}");
+        return Load(service, hypervisors, assigned);
     }
 
     public static string HypervisorOf(string provider) =>
@@ -152,9 +161,13 @@ public class AiInventory
     /// The enabled connections that read one of the hypervisors, or every enabled one when
     /// hypervisors is null.
     /// </summary>
-    public static AiInventory Load(IInventoryService service, IReadOnlyList<string> hypervisors)
+    /// <param name="connections">The connections to read, by name; null reads every enabled one.</param>
+    public static AiInventory Load(IInventoryService service, IReadOnlyList<string> hypervisors, IReadOnlyCollection<string> connections = null)
     {
-        var enabled = (service?.GetConnections() ?? []).Where(c => c.Enabled).ToList();
+        var named = connections?.Select(ProjectInventoryConnection.Normalize).ToHashSet();
+        var enabled = (service?.GetConnections() ?? [])
+            .Where(c => c.Enabled && (named == null || named.Contains(ProjectInventoryConnection.Normalize(c.Name))))
+            .ToList();
         if (enabled.Count == 0)
             return None("The infrastructure inventory is not enabled on this server.");
 
