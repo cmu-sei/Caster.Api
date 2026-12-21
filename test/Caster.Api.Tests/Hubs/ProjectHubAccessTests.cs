@@ -12,6 +12,8 @@ using Caster.Api.Hubs;
 using Caster.Api.Infrastructure.Exceptions;
 using Caster.Api.Tests.Support;
 using Crucible.Common.EntityEvents.Events;
+using Microsoft.AspNetCore.Connections.Features;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.Logging;
 
@@ -145,9 +147,9 @@ public class ProjectHubAccessTests(DatabaseFixture fixture) : DatabaseTestBase(f
     /// Closed through the lifetime feature, not <see cref="HubCallerContext.Abort"/>, which would tell the client
     /// not to reconnect.
     /// </summary>
-    private static void AssertClosedForReconnect(HubHarness harness)
+    private void AssertClosedForReconnect(HubHarness harness)
     {
-        harness.Lifetime.Received(1).RequestClose();
+        _lifetimes[harness.Context.ConnectionId].Received(1).RequestClose();
         harness.Context.DidNotReceive().Abort();
     }
 
@@ -329,10 +331,23 @@ public class ProjectHubAccessTests(DatabaseFixture fixture) : DatabaseTestBase(f
         new(_connections, _principals, AuthorizationHarness.CreateCasterAuthorizationService(Db, principal.Build()),
             _lifetime, _presence, _claimsOptions, Substitute.For<ILogger<ProjectHubAccess>>());
 
+    /// <summary>Each connection's lifetime feature, through which the server asks for a close the client may reconnect after.</summary>
+    private readonly Dictionary<string, IConnectionLifetimeNotificationFeature> _lifetimes = [];
+
+    private void WithLifetime(HubHarness harness)
+    {
+        var lifetime = Substitute.For<IConnectionLifetimeNotificationFeature>();
+        var features = new FeatureCollection();
+        features.Set(lifetime);
+        harness.Context.Features.Returns(features);
+        _lifetimes[harness.Context.ConnectionId] = lifetime;
+    }
+
     private (ProjectHubAccess Access, HubHarness Harness) Connect(ClaimsPrincipalBuilder principal, string connectionId = HubHarness.ConnectionId)
     {
         var user = principal.Build();
         var harness = new HubHarness(principal.UserId, user, connectionId);
+        WithLifetime(harness);
         _connections.Add(harness.Context);
         var access = new ProjectHubAccess(_connections, _principals, AuthorizationHarness.CreateCasterAuthorizationService(Db, user),
             _lifetime, _presence, _claimsOptions, Substitute.For<ILogger<ProjectHubAccess>>());

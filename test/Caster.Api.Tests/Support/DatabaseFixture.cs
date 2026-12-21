@@ -3,7 +3,7 @@
 
 // Caster's migrations live in the Caster.Api assembly beside CasterContext, so no MigrationsAssembly is
 // named. Program.Main has no switch that skips InitializeDatabase, so the host gets a database of its own
-// (the run-wide factory's step 1B).
+// (the run-wide factory's step 1B, HostSession).
 
 using System;
 using System.Threading.Tasks;
@@ -34,28 +34,39 @@ public sealed class DatabaseFixture : IAsyncLifetime, ITestDatabaseSessionSource
 
     /// <summary>
     /// The database <see cref="CasterAppFactory"/> hands to <c>Program.Main</c>, whose
-    /// <c>InitializeDatabase</c> migrates (a no-op on a clone of the template) and seeds it. Lazy, and
-    /// blocking only inside <c>ConfigureWebHost</c>, which runs when the first test uses the host, so tests
-    /// that need no database still run without Docker. Never dropped: the container goes at the end.
+    /// <c>InitializeDatabase</c> migrates (a no-op on a clone of the template) and seeds it. Created on first
+    /// call and blocking, inside <c>ConfigureWebHost</c>, which runs when the first test uses the host, so
+    /// tests that need no database still run without Docker. Never dropped: the container goes at the end.
     /// </summary>
-    private static readonly Lazy<Task<ITestDatabaseSession<CasterContext>>> _host =
-        new(() => _database.BeginSessionAsync());
-
-    public static ITestDatabaseSession<CasterContext> HostDatabase() => _host.Value.GetAwaiter().GetResult();
+    public static ITestDatabaseSession<CasterContext> HostSession() => _database.HostSession();
 
     /// <summary>
     /// The host database of <see cref="GitlabSourceAppFactory"/>, a second host, which runs
-    /// <c>InitializeDatabase</c> too and so gets a clone of its own in the same way.
+    /// <c>InitializeDatabase</c> too and so gets a clone of its own, made the same way. Dropped and its services
+    /// disposed with the fixture, after that host has gone (a class fixture goes before the assembly's).
     /// </summary>
     private static readonly Lazy<Task<ITestDatabaseSession<CasterContext>>> _gitlabSourceHost =
         new(() => _database.BeginSessionAsync());
 
-    public static ITestDatabaseSession<CasterContext> GitlabSourceHostDatabase() => _gitlabSourceHost.Value.GetAwaiter().GetResult();
+    public static ITestDatabaseSession<CasterContext> GitlabSourceHostSession() => _gitlabSourceHost.Value.GetAwaiter().GetResult();
 
     /// <summary>Nothing to do here: the container starts on the first request for a session.</summary>
     public ValueTask InitializeAsync() => ValueTask.CompletedTask;
 
     public Task<ITestDatabaseSession<CasterContext>> BeginSessionAsync() => _database.BeginSessionAsync();
 
-    public ValueTask DisposeAsync() => _database.DisposeAsync();
+    public async ValueTask DisposeAsync()
+    {
+        try
+        {
+            if (_gitlabSourceHost.IsValueCreated && _gitlabSourceHost.Value.IsCompletedSuccessfully)
+            {
+                await (await _gitlabSourceHost.Value).DisposeAsync();
+            }
+        }
+        finally
+        {
+            await _database.DisposeAsync();
+        }
+    }
 }

@@ -147,7 +147,7 @@ public class ProjectHubPresenceTests(DatabaseFixture fixture) : DatabaseTestBase
 
         await alice.Hub.LeaveProject(project.Id);
 
-        var sent = Sent(group);
+        var sent = HubHarness.AllSent<PresenceState>(group, ProjectHubMethods.PresenceChanged);
         Assert.Equal([new PresentUser(bob.Harness.UserId, "Bob")], sent.Last().Users);
     }
 
@@ -197,9 +197,9 @@ public class ProjectHubPresenceTests(DatabaseFixture fixture) : DatabaseTestBase
 
         await tab.Hub.OnDisconnectedAsync(null);
 
-        Assert.Empty(Sent(tab.Harness.Group(first.Id.ToString())).Last().Users);
+        Assert.Empty(HubHarness.AllSent<PresenceState>(tab.Harness.Group(first.Id.ToString()), ProjectHubMethods.PresenceChanged).Last().Users);
         // Only the join announced her to the second project: the other tab kept her there.
-        Assert.Single(Sent(tab.Harness.Group(second.Id.ToString())));
+        Assert.Single(HubHarness.AllSent<PresenceState>(tab.Harness.Group(second.Id.ToString()), ProjectHubMethods.PresenceChanged));
         Assert.Empty(_tracker.ProjectsOf("alice-tab-1"));
     }
 
@@ -238,7 +238,7 @@ public class ProjectHubPresenceTests(DatabaseFixture fixture) : DatabaseTestBase
         await tab.Hub.OnDisconnectedAsync(null);
 
         Assert.Empty(_tracker.ProjectsOf("alice-tab-1"));
-        Assert.Empty(Sent(tab.Harness.Group(second.Id.ToString())).Last().Users);
+        Assert.Empty(HubHarness.AllSent<PresenceState>(tab.Harness.Group(second.Id.ToString()), ProjectHubMethods.PresenceChanged).Last().Users);
     }
 
     /// <summary>
@@ -330,11 +330,11 @@ public class ProjectHubPresenceTests(DatabaseFixture fixture) : DatabaseTestBase
 
         await alice.Hub.JoinProject(project.Id);
         var present = await bob.Hub.JoinProject(project.Id);
-        var sentBefore = Sent(alice.Harness.Group(project.Id.ToString())).Count;
+        var sentBefore = HubHarness.AllSent<PresenceState>(alice.Harness.Group(project.Id.ToString()), ProjectHubMethods.PresenceChanged).Count;
         await alice.Hub.OnDisconnectedAsync(null);
 
         Assert.Equal([new PresentUser(bob.Harness.UserId, "Bob")], present.Users);
-        Assert.Equal(sentBefore, Sent(alice.Harness.Group(project.Id.ToString())).Count);
+        Assert.Equal(sentBefore, HubHarness.AllSent<PresenceState>(alice.Harness.Group(project.Id.ToString()), ProjectHubMethods.PresenceChanged).Count);
     }
 
     /// <summary>
@@ -354,14 +354,6 @@ public class ProjectHubPresenceTests(DatabaseFixture fixture) : DatabaseTestBase
     // ---- helpers --------------------------------------------------------------------------------
 
     private sealed record Connection(ProjectHub Hub, HubHarness Harness);
-
-    /// <summary>Every presence state sent to <paramref name="group"/>, oldest first.</summary>
-    private static IReadOnlyList<PresenceState> Sent(IClientProxy group) =>
-        [.. group.ReceivedCalls()
-            .Where(x => x.GetMethodInfo().Name == nameof(IClientProxy.SendCoreAsync))
-            .Select(x => x.GetArguments())
-            .Where(x => (string)x[0] == ProjectHubMethods.PresenceChanged)
-            .Select(x => (PresenceState)((object[])x[1])[0])];
 
     /// <summary>Makes every presence send to <paramref name="projectId"/>'s group from <paramref name="connection"/> throw.</summary>
     private static void FailSends(Connection connection, Guid projectId) =>

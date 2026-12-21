@@ -2,6 +2,8 @@
 // Released under a MIT (SEI)-style license. See LICENSE.md in the project root for license information.
 
 using Caster.Api.Data;
+using MediatR;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Caster.Api.Tests.Support;
 
@@ -11,8 +13,8 @@ namespace Caster.Api.Tests.Support;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Everything a test uses (<c>Db</c>, <c>NewContext()</c>, <c>Session</c>, <c>Mediator</c>, <c>Ct</c>,
-/// <c>Seed</c>, <c>WaitUntil</c>) comes from the shared <see cref="DatabaseTestBase{TContext}"/>.
+/// <c>Db</c>, <c>NewContext()</c>, <c>Session</c>, <c>Ct</c>, <c>Seed</c> and <c>WaitUntil</c> come from the
+/// shared <see cref="DatabaseTestBase{TContext}"/>; <see cref="Mediator"/> is Caster's own.
 /// </para>
 /// <para>
 /// The fixture arrives by constructor injection, which xUnit v3 satisfies from the
@@ -24,4 +26,10 @@ public abstract class DatabaseTestBase(DatabaseFixture fixture) : DatabaseTestBa
 {
     /// <summary>The run-wide fixture.</summary>
     protected DatabaseFixture Fixture { get; } = fixture;
+
+    /// <summary>
+    /// The substituted mediator the entity events of this test's contexts are published to, from the
+    /// session's services (<see cref="CasterContextFactory.CreateServices"/>).
+    /// </summary>
+    protected IMediator Mediator => Session.Services.GetRequiredService<IMediator>();
 }

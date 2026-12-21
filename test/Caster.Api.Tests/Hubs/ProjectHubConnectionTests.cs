@@ -10,7 +10,6 @@ using System.Threading.Tasks;
 using Caster.Api.Domain.Models;
 using Caster.Api.Hubs;
 using Caster.Api.Tests.Support;
-using Microsoft.AspNetCore.Http.Connections;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.AspNetCore.SignalR.Client;
 using Microsoft.EntityFrameworkCore;
@@ -314,34 +313,16 @@ public class ProjectHubConnectionTests(DatabaseFixture fixture, CasterAppFactory
         return revoked;
     }
 
-    /// <summary>A WebSocket to the TestServer, carrying the headers every ApiTestBase client sends.</summary>
-    /// <remarks>
-    /// Under long polling a hub invocation runs outside any request, where no X-Test-Session header names the
-    /// test's database; a WebSocket keeps the connection's own request, headers included, for every invocation.
-    /// </remarks>
+    /// <summary>
+    /// A connection over the shared <c>HubConnectionFor</c>, acting as <paramref name="actor"/>; with
+    /// <paramref name="reconnect"/>, one that reconnects by itself, as the UI's does.
+    /// </summary>
     private HubConnection Connection(TestActor actor, bool reconnect = false)
     {
-        var session = Client().DefaultRequestHeaders.GetValues(TestDatabaseScope.HeaderName).Single();
+        (string, string)[] headers = [(TestAuthHandler.UserHeader, actor.Id.ToString()), (TestAuthHandler.NameHeader, actor.Name)];
 
-        var builder = new HubConnectionBuilder()
-            .WithUrl($"http://localhost{HubPath}", options =>
-            {
-                options.Transports = HttpTransportType.WebSockets;
-                options.SkipNegotiation = true;
-                options.WebSocketFactory = async (context, ct) =>
-                {
-                    var client = Factory.Server.CreateWebSocketClient();
-                    client.ConfigureRequest = request =>
-                    {
-                        request.Headers[TestAuthHandler.UserHeader] = actor.Id.ToString();
-                        request.Headers[TestAuthHandler.NameHeader] = actor.Name;
-                        request.Headers[TestDatabaseScope.HeaderName] = session;
-                    };
-
-                    return await client.ConnectAsync(context.Uri, ct);
-                };
-            });
-
-        return (reconnect ? builder.WithAutomaticReconnect([TimeSpan.Zero, TimeSpan.FromMilliseconds(200)]) : builder).Build();
+        return reconnect
+            ? HubConnectionFor(HubPath, builder => builder.WithAutomaticReconnect([TimeSpan.Zero, TimeSpan.FromMilliseconds(200)]), headers)
+            : HubConnectionFor(HubPath, headers);
     }
 }

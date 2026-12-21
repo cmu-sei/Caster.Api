@@ -5,6 +5,7 @@
 // service and Caster's three requirement handlers. CasterAuthorizationService builds Caster's own
 // ICasterAuthorizationService over it for a principal a test chose.
 
+using System;
 using System.Security.Claims;
 using System.Threading.Tasks;
 using Caster.Api.Data;
@@ -19,8 +20,14 @@ namespace Caster.Api.Tests.Support;
 /// <summary>The authorization stack wired as production wires it, for testing handlers directly.</summary>
 public static class AuthorizationHarness
 {
-    /// <summary>The framework authorization service with Caster's handlers registered.</summary>
-    public static IAuthorizationService CreateFrameworkAuthorizationService()
+    /// <summary>
+    /// The framework authorization service with the app's handlers registered, built once and shared by every
+    /// caller: the framework service and the handlers keep no state between calls, and production registers the
+    /// handlers as singletons too.
+    /// </summary>
+    public static IAuthorizationService FrameworkAuthorizationService => SharedFrameworkAuthorizationService.Value;
+
+    private static readonly Lazy<IAuthorizationService> SharedFrameworkAuthorizationService = new(() =>
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -30,7 +37,7 @@ public static class AuthorizationHarness
         services.AddSingleton<IAuthorizationHandler, GroupPermissionsHandler>();
 
         return services.BuildServiceProvider().GetRequiredService<IAuthorizationService>();
-    }
+    });
 
     /// <summary>
     /// Caster's real <see cref="AuthorizationService"/> over <paramref name="db"/>, deciding for
@@ -42,7 +49,7 @@ public static class AuthorizationHarness
         var identity = Substitute.For<IIdentityResolver>();
         identity.GetClaimsPrincipal().Returns(user);
 
-        return new AuthorizationService(CreateFrameworkAuthorizationService(), identity, db);
+        return new AuthorizationService(FrameworkAuthorizationService, identity, db);
     }
 
     /// <summary>Runs a requirement through a handler directly and returns the resulting context.</summary>

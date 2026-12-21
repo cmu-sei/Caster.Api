@@ -990,7 +990,7 @@ namespace Caster.Api.Tests.Domain.Services.Inventory
         {
             const string tokenSecret = "lab2-test-secret-not-real";
             var options = TwoConnections();
-            var logger = new Crucible.Api.Testing.RecordingLogger<InventoryService>();
+            var logger = new RecordingLogger<InventoryService>();
             var client = new FakeProviderClient(o => o.Url == "https://pve2.test:8006"
                 ? throw new InvalidOperationException($"refused {Lab2Token}, secret {tokenSecret}")
                 : throw new InvalidOperationException($"login failed for {Password}"));

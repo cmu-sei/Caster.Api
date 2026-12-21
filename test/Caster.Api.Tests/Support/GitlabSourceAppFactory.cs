@@ -7,6 +7,7 @@
 
 using System.Collections.Generic;
 using Caster.Api.Data;
+using Xunit.Sdk;
 
 namespace Caster.Api.Tests.Support;
 
@@ -16,15 +17,22 @@ namespace Caster.Api.Tests.Support;
 /// which <c>ModuleRepositoryDispatcher</c> needs both of. One per test class (<c>IClassFixture</c>), over a host
 /// database of its own; its <see cref="CasterAppFactory.OutboundHttp"/> answers only that class's GitLab calls.
 /// </summary>
-public sealed class GitlabSourceAppFactory : CasterAppFactory
+public sealed class GitlabSourceAppFactory(IMessageSink diagnostics) : CasterAppFactory(diagnostics)
 {
     /// <summary>The GitLab group the source lists, as <c>Terraform:GitlabGroupId</c>.</summary>
     public const int GroupId = 6;
 
-    protected override IDictionary<string, string> Configuration =>
-        new Dictionary<string, string>(TestConfiguration.Values) { ["Terraform:GitlabGroupId"] = GroupId.ToString() };
+    /// <summary>A <c>Terraform:GitlabToken</c> no response may ever contain.</summary>
+    public const string Token = "gitlab-test-token-never-returned";
 
-    protected override ITestDatabaseSession<CasterContext> HostDatabase() => DatabaseFixture.GitlabSourceHostDatabase();
+    protected override IDictionary<string, string> Configuration =>
+        new Dictionary<string, string>(TestConfiguration.Values)
+        {
+            ["Terraform:GitlabGroupId"] = GroupId.ToString(),
+            ["Terraform:GitlabToken"] = Token,
+        };
+
+    protected override ITestDatabaseSession<CasterContext> HostSession() => DatabaseFixture.GitlabSourceHostSession();
 
     /// <summary>The run-wide host still uses the Terraform directories when this class's host goes.</summary>
     protected override bool RemovesTerraformDirectories => false;
