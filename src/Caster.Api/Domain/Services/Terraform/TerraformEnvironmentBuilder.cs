@@ -190,8 +190,9 @@ public class TerraformEnvironmentBuilder(
     /// The API's own environment variables that never reach a run, even with InheritAll on or an
     /// Inherit pattern that matches them. Infrastructure connections hold the hypervisor
     /// credentials the inventory reads with; they reach runs only through Environment Sets.
+    /// The Ai settings hold the model providers' API keys, which a run never needs.
     /// </summary>
-    private static readonly string[] HeldBackPrefixes = ["Infrastructure__", "Infrastructure:"];
+    private static readonly string[] HeldBackPrefixes = ["Infrastructure__", "Infrastructure:", "Ai__", "Ai:"];
 
     /// <summary>Whether an API environment variable is kept out of runs. See <see cref="HeldBackPrefixes"/>.</summary>
     public static bool IsHeldBack(string name) =>

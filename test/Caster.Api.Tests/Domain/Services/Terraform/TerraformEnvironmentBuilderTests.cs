@@ -35,10 +35,13 @@ public class TerraformEnvironmentBuilderTests(DatabaseFixture fixture) : Databas
         ["ConnectionStrings__PostgreSQL"] = "Host=db;Password=api-password",
         ["VSPHERE_SERVER"] = "vcenter.local",
         [Secret] = SecretValue,
-        [ConnectionPassword] = "hypervisor-password"
+        [ConnectionPassword] = "hypervisor-password",
+        [AiApiKey] = "model-api-key",
+        ["Ai:Models:assist:ApiKey"] = "assist-api-key"
     };
 
     private const string ConnectionPassword = "Infrastructure__Connections__0__Password";
+    private const string AiApiKey = "Ai__Models__terraform__ApiKey";
 
     private readonly TerraformOptions _options = new()
     {
@@ -88,13 +91,45 @@ public class TerraformEnvironmentBuilderTests(DatabaseFixture fixture) : Databas
         Assert.Equal("vcenter.local", environment.Variables["VSPHERE_SERVER"]);
     }
 
+    /// <summary>The Ai settings hold the model providers' API keys, which no run needs.</summary>
+    [Fact]
+    public async Task Ai_settings_never_reach_a_run_through_InheritAll()
+    {
+        _options.EnvironmentVariables.InheritAll = true;
+        var workspace = await SeedWorkspace();
+
+        var environment = await Build(workspace);
+
+        Assert.False(environment.Variables.ContainsKey(AiApiKey));
+        Assert.DoesNotContain("model-api-key", environment.Variables.Values);
+        Assert.DoesNotContain("assist-api-key", environment.Variables.Values);
+        Assert.Equal("vcenter.local", environment.Variables["VSPHERE_SERVER"]);
+    }
+
+    [Fact]
+    public async Task Ai_settings_never_reach_a_run_through_a_broad_Inherit_pattern()
+    {
+        _options.EnvironmentVariables.Inherit = [".*"];
+        var workspace = await SeedWorkspace();
+
+        var environment = await Build(workspace);
+
+        Assert.False(environment.Variables.ContainsKey(AiApiKey));
+        Assert.DoesNotContain("model-api-key", environment.Variables.Values);
+        Assert.DoesNotContain("assist-api-key", environment.Variables.Values);
+    }
+
     [Theory]
+    [InlineData("Ai__Models__terraform__ApiKey", true)]
+    [InlineData("AI__APIKEY", true)]
+    [InlineData("Ai:Models:assist:ApiKey", true)]
+    [InlineData("AIRFLOW_HOME", false)]
     [InlineData("Infrastructure__Connections__0__Password", true)]
     [InlineData("INFRASTRUCTURE__CONNECTIONS__0__APITOKEN", true)]
     [InlineData("infrastructure:Connections:0:Username", true)]
     [InlineData("InfrastructureConnections", false)]
     [InlineData("PROXMOX_VE_API_TOKEN", false)]
-    public void IsHeldBack_matches_only_infrastructure_settings(string name, bool heldBack)
+    public void IsHeldBack_matches_only_infrastructure_and_ai_settings(string name, bool heldBack)
     {
         Assert.Equal(heldBack, TerraformEnvironmentBuilder.IsHeldBack(name));
     }
