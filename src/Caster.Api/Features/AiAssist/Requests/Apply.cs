@@ -68,7 +68,7 @@ public class Apply
     {
         public override async Task<bool> Authorize(Command request, CancellationToken cancellationToken) =>
             await authorizationService.Authorize<Directory>(request.DirectoryId, [SystemPermission.EditProjects], [ProjectPermission.EditProject], cancellationToken)
-            && await authorizationService.Authorize([SystemPermission.UseAi], cancellationToken);
+            && await authorizationService.Authorize([SystemPermission.UseAI], cancellationToken);
 
         public override async Task<AiAssistApplyResult> HandleRequest(Command request, CancellationToken cancellationToken)
         {

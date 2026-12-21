@@ -17,8 +17,8 @@ using Project = Caster.Api.Domain.Models.Project;
 namespace Caster.Api.Tests.Features.AiAssist;
 
 /// <summary>
-/// UseAi is required for every call that reaches an AI model, on top of the project permission the request already needs,
-/// and ViewAiCosts decides whether a project's AI usage carries dollar estimates. Neither comes with editing a project.
+/// UseAI is required for every call that reaches an AI model, on top of the project permission the request already needs,
+/// and ViewAICosts decides whether a project's AI usage carries dollar estimates. Neither comes with editing a project.
 /// </summary>
 public class AiPermissionRequestTests(DatabaseFixture fixture, AiAppFactory factory)
     : ApiTestBase(fixture, factory), IClassFixture<AiAppFactory>
@@ -33,10 +33,10 @@ public class AiPermissionRequestTests(DatabaseFixture fixture, AiAppFactory fact
         { "POST", "api/directories/{dir}/ai-assist/apply", """{"changes":[{}]}""" },
     };
 
-    /// <summary>Someone who can edit the project is still refused every AI route without UseAi.</summary>
+    /// <summary>Someone who can edit the project is still refused every AI route without UseAI.</summary>
     [Theory]
     [MemberData(nameof(AiRoutes))]
-    public async Task Ai_route_without_UseAi_is_403(string method, string route, string body)
+    public async Task Ai_route_without_UseAI_is_403(string method, string route, string body)
     {
         var (project, directory) = await SeedDirectory();
         var actor = await Actor().WithSystemPermissions(SystemPermission.EditProjects, SystemPermission.ViewProjects).OnProject(project, [ProjectPermission.EditProject]).SeedAsync();
@@ -49,35 +49,35 @@ public class AiPermissionRequestTests(DatabaseFixture fixture, AiAppFactory fact
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
     }
 
-    /// <summary>With UseAi the same actor gets past the permission check.</summary>
+    /// <summary>With UseAI the same actor gets past the permission check.</summary>
     [Fact]
-    public async Task Ai_route_with_UseAi_is_not_refused_for_the_permission()
+    public async Task Ai_route_with_UseAI_is_not_refused_for_the_permission()
     {
         var (project, directory) = await SeedDirectory();
-        var actor = await Actor().WithSystemPermissions(SystemPermission.UseAi).OnProject(project, [ProjectPermission.EditProject]).SeedAsync();
+        var actor = await Actor().WithSystemPermissions(SystemPermission.UseAI).OnProject(project, [ProjectPermission.EditProject]).SeedAsync();
 
         var response = await Client(actor).GetAsync($"api/directories/{directory.Id}/designs/ai-draft/options", Ct);
 
         Assert.NotEqual(HttpStatusCode.Forbidden, response.StatusCode);
     }
 
-    /// <summary>No seeded role but Administrator holds UseAi or ViewAiCosts: an administrator grants them on purpose.</summary>
+    /// <summary>No seeded role but Administrator holds UseAI or ViewAICosts: an administrator grants them on purpose.</summary>
     [Fact]
-    public async Task Only_Administrator_of_the_seeded_roles_holds_UseAi_or_ViewAiCosts()
+    public async Task Only_Administrator_of_the_seeded_roles_holds_UseAI_or_ViewAICosts()
     {
         var roles = await Db.SystemRoles.AsNoTracking().ToListAsync(Ct);
 
-        Assert.DoesNotContain(roles.Where(r => !r.AllPermissions), r => r.Permissions.Contains(SystemPermission.UseAi));
-        Assert.DoesNotContain(roles.Where(r => !r.AllPermissions), r => r.Permissions.Contains(SystemPermission.ViewAiCosts));
+        Assert.DoesNotContain(roles.Where(r => !r.AllPermissions), r => r.Permissions.Contains(SystemPermission.UseAI));
+        Assert.DoesNotContain(roles.Where(r => !r.AllPermissions), r => r.Permissions.Contains(SystemPermission.ViewAICosts));
     }
 
     /// <summary>Using AI is no reason to see what it costs: calls and tokens come back, dollar figures do not.</summary>
     [Fact]
-    public async Task Usage_without_ViewAiCosts_leaves_the_costs_out()
+    public async Task Usage_without_ViewAICosts_leaves_the_costs_out()
     {
         var project = TestData.Project("Harbor");
         await Seed(project, Usage(project, "design", "test-model", 1000, 1000), Usage(project, "brief", "other-model", 1000, 1000));
-        var actor = await Actor().WithSystemPermissions(SystemPermission.UseAi).OnProject(project, [ProjectPermission.ViewProject]).SeedAsync();
+        var actor = await Actor().WithSystemPermissions(SystemPermission.UseAI).OnProject(project, [ProjectPermission.ViewProject]).SeedAsync();
 
         var usage = await ReadAsync<ProjectAiUsage>(await Client(actor).GetAsync($"api/projects/{project.Id}/ai-usage", Ct));
 
@@ -88,13 +88,13 @@ public class AiPermissionRequestTests(DatabaseFixture fixture, AiAppFactory fact
         Assert.Empty(usage.Unpriced);
     }
 
-    /// <summary>With ViewAiCosts the estimate is there, for someone who never used AI themselves.</summary>
+    /// <summary>With ViewAICosts the estimate is there, for someone who never used AI themselves.</summary>
     [Fact]
-    public async Task Usage_with_ViewAiCosts_shows_the_costs()
+    public async Task Usage_with_ViewAICosts_shows_the_costs()
     {
         var project = TestData.Project();
         await Seed(project, Usage(project, "design", "test-model", 1000, 1000));
-        var actor = await Actor().WithSystemPermissions(SystemPermission.ViewAiCosts).OnProject(project, [ProjectPermission.ViewProject]).SeedAsync();
+        var actor = await Actor().WithSystemPermissions(SystemPermission.ViewAICosts).OnProject(project, [ProjectPermission.ViewProject]).SeedAsync();
 
         var usage = await ReadAsync<ProjectAiUsage>(await Client(actor).GetAsync($"api/projects/{project.Id}/ai-usage", Ct));
 

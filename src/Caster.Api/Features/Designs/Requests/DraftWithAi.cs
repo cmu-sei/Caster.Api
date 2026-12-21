@@ -69,7 +69,7 @@ public class DraftWithAi
     {
         public override async Task<bool> Authorize(Command request, CancellationToken cancellationToken) =>
             await authorizationService.Authorize<Directory>(request.DirectoryId, [SystemPermission.EditProjects], [ProjectPermission.EditProject], cancellationToken)
-            && await authorizationService.Authorize([SystemPermission.UseAi], cancellationToken);
+            && await authorizationService.Authorize([SystemPermission.UseAI], cancellationToken);
 
         public override async Task<AiDesignDraft> HandleRequest(Command request, CancellationToken cancellationToken)
         {

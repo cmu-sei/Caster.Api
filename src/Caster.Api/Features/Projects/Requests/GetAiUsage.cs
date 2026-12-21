@@ -50,12 +50,12 @@ public class GetAiUsage
                 .ToListAsync(cancellationToken);
 
             var summary = Summarize(project.Id, project.Name, rows, aiOptions.Prices ?? new Dictionary<string, AiPrice>());
-            return await authorizationService.Authorize([SystemPermission.ViewAiCosts], cancellationToken) ? summary : WithoutCosts(summary);
+            return await authorizationService.Authorize([SystemPermission.ViewAICosts], cancellationToken) ? summary : WithoutCosts(summary);
         }
     }
 
     /// <summary>
-    /// A summary with no dollar estimates, for a caller without ViewAiCosts. Unpriced is cleared too, since the models with no
+    /// A summary with no dollar estimates, for a caller without ViewAICosts. Unpriced is cleared too, since the models with no
     /// price are the server's price list showing through.
     /// </summary>
     public static ProjectAiUsage WithoutCosts(ProjectAiUsage usage)
