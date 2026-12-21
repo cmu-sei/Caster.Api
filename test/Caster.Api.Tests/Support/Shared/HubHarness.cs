@@ -10,6 +10,7 @@ using System.Linq;
 using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Connections.Features;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.SignalR;
 using NSubstitute;
@@ -57,7 +58,13 @@ public sealed class HubHarness
         Context.ConnectionId.Returns(connectionId);
         Context.Items.Returns(Items);
         Context.User.Returns(User);
+        var features = new FeatureCollection();
+        features.Set(Lifetime);
+        Context.Features.Returns(features);
     }
+
+    /// <summary>The connection's lifetime feature, through which the server asks for a close the client may reconnect after.</summary>
+    public IConnectionLifetimeNotificationFeature Lifetime { get; } = Substitute.For<IConnectionLifetimeNotificationFeature>();
 
     public Guid UserId { get; }
 

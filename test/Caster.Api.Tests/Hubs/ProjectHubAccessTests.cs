@@ -108,6 +108,71 @@ public class ProjectHubAccessTests(DatabaseFixture fixture) : DatabaseTestBase(f
         await _lifetime.Received(1).RemoveFromGroupAsync(HubHarness.ConnectionId, "group", Arg.Any<CancellationToken>());
     }
 
+    /// <summary>
+    /// A check cancelled by its own dependency, such as a command timeout, gives no answer: the connection is
+    /// closed so the client rejoins with each join checked afresh.
+    /// </summary>
+    [Fact]
+    public async Task A_check_cancelled_by_its_dependency_closes_the_connection()
+    {
+        var (access, harness) = Connect(new ClaimsPrincipalBuilder());
+        await access.JoinAsync(harness.Context, harness.Groups, "group", new HubSubscription(HubSubscription.Project, Guid.Empty),
+            (_, user, _) => user == harness.User ? Task.FromResult(true) : throw new TaskCanceledException("command timed out"), null);
+        _principals.Now[harness.UserId] = new ClaimsPrincipalBuilder().WithUserId(harness.UserId).Build();
+
+        await access.RevalidateUsersAsync([harness.UserId]);
+
+        AssertClosedForReconnect(harness);
+    }
+
+    /// <summary>A re-check that fails partway, here taking away a group it found lost, closes the connection.</summary>
+    [Fact]
+    public async Task A_re_check_that_fails_partway_closes_the_connection()
+    {
+        var (access, harness) = Connect(new ClaimsPrincipalBuilder());
+        await access.JoinAsync(harness.Context, harness.Groups, "group", new HubSubscription(HubSubscription.Project, Guid.Empty),
+            (_, user, _) => Task.FromResult(user == harness.User), null);
+        _principals.Now[harness.UserId] = new ClaimsPrincipalBuilder().WithUserId(harness.UserId).Build();
+        _lifetime.RemoveFromGroupAsync(HubHarness.ConnectionId, "group", Arg.Any<CancellationToken>())
+            .Returns(Task.FromException(new InvalidOperationException("backplane is down")));
+
+        await access.RevalidateUsersAsync([harness.UserId]);
+
+        AssertClosedForReconnect(harness);
+    }
+
+    /// <summary>
+    /// Closed through the lifetime feature, not <see cref="HubCallerContext.Abort"/>, which would tell the client
+    /// not to reconnect.
+    /// </summary>
+    private static void AssertClosedForReconnect(HubHarness harness)
+    {
+        harness.Lifetime.Received(1).RequestClose();
+        harness.Context.DidNotReceive().Abort();
+    }
+
+    /// <summary>
+    /// A connection is forgotten when it closes, even if the hub's own disconnect never ran (it can't when the hub
+    /// can't be created), so later re-checks don't keep finding it.
+    /// </summary>
+    [Fact]
+    public async Task A_closed_connection_is_forgotten_without_its_disconnect()
+    {
+        using var aborted = new CancellationTokenSource();
+        var harness = new HubHarness();
+        harness.Context.ConnectionAborted.Returns(aborted.Token);
+        _connections.Add(harness.Context);
+        var access = CreateAccess(new ClaimsPrincipalBuilder().WithUserId(harness.UserId));
+        await access.JoinAsync(harness.Context, harness.Groups, "group", new HubSubscription(HubSubscription.Group, Guid.Empty),
+            (_, _, _) => Task.FromResult(true), null);
+
+        await aborted.CancelAsync();
+        await access.RevalidateAllAsync();
+
+        Assert.Empty(_connections.All());
+        await _lifetime.DidNotReceive().RemoveFromGroupAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
+    }
+
     [Fact]
     public async Task An_output_stream_no_longer_allowed_is_revoked()
     {

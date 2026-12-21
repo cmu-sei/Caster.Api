@@ -23,6 +23,7 @@ namespace Caster.Api.Tests.Hubs;
 /// carries every scope in <c>Authorization:AuthorizationScope</c>), over a real SignalR connection to the
 /// in-process server at <c>/hubs/project</c>, where <c>Startup.Configure</c> maps it.
 /// </summary>
+[Collection(LiveHubConnections.Name)]
 public class ProjectHubConnectionTests(DatabaseFixture fixture, CasterAppFactory factory) : ApiTestBase(fixture, factory)
 {
     private const string HubPath = "/hubs/project";
@@ -178,6 +179,58 @@ public class ProjectHubConnectionTests(DatabaseFixture fixture, CasterAppFactory
         Assert.Equal([staying.Id], state.Users.Select(x => x.Id));
     }
 
+    /// <summary>
+    /// SignalR ends a connection's <c>ConnectionAborted</c> when it closes, which is what forgets it in
+    /// <see cref="ProjectHubConnections"/> even when the hub's own disconnect can't run.
+    /// </summary>
+    [Fact]
+    public async Task A_closed_connection_is_forgotten()
+    {
+        var project = TestData.Project();
+        await Seed(project);
+        var actor = await Actor().OnProject(project, [ProjectPermission.ViewProject]).SeedAsync();
+        var connections = Factory.Services.GetRequiredService<ProjectHubConnections>();
+        var connection = Connection(actor);
+        await connection.StartAsync(Ct);
+        await connection.InvokeAsync(nameof(ProjectHub.JoinProject), project.Id, Ct);
+        var record = connections.All().Single(x => x.UserId == actor.Id);
+        var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var registration = record.Context.ConnectionAborted.Register(() => closed.TrySetResult());
+
+        await connection.DisposeAsync();
+
+        await closed.Task.WaitAsync(Waits.Budget, Ct);
+        await Waits.Until(() => Task.FromResult(!connections.All().Any(x => x.UserId == actor.Id)), "the closed connection to be forgotten", Ct);
+    }
+
+    /// <summary>
+    /// A connection closed for a re-check that stopped partway is one the client reconnects, with SignalR's own
+    /// automatic reconnect, and rejoins: <see cref="HubCallerContext.Abort"/> would close it for good.
+    /// </summary>
+    [Fact]
+    public async Task A_connection_dropped_for_a_re_check_reconnects()
+    {
+        var project = TestData.Project();
+        await Seed(project);
+        var actor = await Actor().OnProject(project, [ProjectPermission.ViewProject]).SeedAsync();
+        var connections = Factory.Services.GetRequiredService<ProjectHubConnections>();
+        await using var connection = Connection(actor, reconnect: true);
+        var reconnected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        connection.Reconnected += _ => { reconnected.TrySetResult(); return Task.CompletedTask; };
+        connection.Closed += _ => { closed.TrySetResult(); return Task.CompletedTask; };
+        await connection.StartAsync(Ct);
+        await connection.InvokeAsync(nameof(ProjectHub.JoinProject), project.Id, Ct);
+        var dropped = connections.All().Single(x => x.UserId == actor.Id).Context;
+
+        ProjectHubAccess.CloseForReconnect(dropped);
+
+        var first = await Task.WhenAny(reconnected.Task, closed.Task).WaitAsync(Waits.Budget, Ct);
+        Assert.True(first == reconnected.Task, "The client closed instead of reconnecting.");
+        Assert.NotEqual(dropped.ConnectionId, connection.ConnectionId);
+        await connection.InvokeAsync(nameof(ProjectHub.JoinProject), project.Id, Ct);
+    }
+
     [Fact]
     public async Task A_user_removed_from_the_group_holding_the_project_loses_it()
     {
@@ -266,11 +319,11 @@ public class ProjectHubConnectionTests(DatabaseFixture fixture, CasterAppFactory
     /// Under long polling a hub invocation runs outside any request, where no X-Test-Session header names the
     /// test's database; a WebSocket keeps the connection's own request, headers included, for every invocation.
     /// </remarks>
-    private HubConnection Connection(TestActor actor)
+    private HubConnection Connection(TestActor actor, bool reconnect = false)
     {
         var session = Client().DefaultRequestHeaders.GetValues(TestDatabaseScope.HeaderName).Single();
 
-        return new HubConnectionBuilder()
+        var builder = new HubConnectionBuilder()
             .WithUrl($"http://localhost{HubPath}", options =>
             {
                 options.Transports = HttpTransportType.WebSockets;
@@ -287,7 +340,8 @@ public class ProjectHubConnectionTests(DatabaseFixture fixture, CasterAppFactory
 
                     return await client.ConnectAsync(context.Uri, ct);
                 };
-            })
-            .Build();
+            });
+
+        return (reconnect ? builder.WithAutomaticReconnect([TimeSpan.Zero, TimeSpan.FromMilliseconds(200)]) : builder).Build();
     }
 }

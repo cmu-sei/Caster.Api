@@ -14,6 +14,7 @@ using Caster.Api.Infrastructure.Exceptions;
 using Caster.Api.Infrastructure.Extensions;
 using Caster.Api.Infrastructure.Options;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Connections.Features;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
@@ -95,8 +96,16 @@ public class ProjectHubConnections(PermissionChangeCounter changes = null)
     public bool IsEmpty => _connections.IsEmpty;
 
     /// <summary>Records a connection as it opens. Only this adds one, so a call that outlives the connection can't bring it back.</summary>
-    public HubConnectionAccess Add(HubCallerContext context) =>
-        _connections.GetOrAdd(context.ConnectionId, _ => new HubConnectionAccess(context));
+    public HubConnectionAccess Add(HubCallerContext context)
+    {
+        var connection = _connections.GetOrAdd(context.ConnectionId, _ => new HubConnectionAccess(context));
+
+        // Forgotten when the connection closes even if OnDisconnectedAsync never runs, as when the hub can't be
+        // created for it; otherwise every later re-check would find it. Only the record goes: SignalR ends the
+        // connection's streams itself.
+        context.ConnectionAborted.Register(() => _connections.TryRemove(context.ConnectionId, out _));
+        return connection;
+    }
 
     /// <summary>The connection's record, or null once it has closed.</summary>
     public HubConnectionAccess For(HubCallerContext context) =>
@@ -450,68 +459,98 @@ public class ProjectHubAccess(
 
         foreach (var connection in targets)
         {
-            var revoked = new List<HubSubscription>();
-
-            await connection.Lock.WaitAsync(cancellationToken);
-
             try
             {
-                var user = await refresher.RefreshAsync(connection.Context, bypassCache: true);
-
-                foreach (var (group, (subscription, check, _)) in connection.Groups.ToList())
-                {
-                    if (!await Allowed(check, user, connection, cancellationToken))
-                    {
-                        await lifetimeManager.RemoveFromGroupAsync(connection.ConnectionId, group, cancellationToken);
-                        connection.Groups.TryRemove(group, out _);
-                        revoked.Add(subscription);
-                    }
-                }
-
-                foreach (var stream in connection.Streams.Keys)
-                {
-                    if (!await Allowed(stream.Check, user, connection, cancellationToken))
-                    {
-                        stream.Revoke();
-                        revoked.Add(stream.Subscription);
-                    }
-                }
+                await RevalidateAsync(connection, cancellationToken);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex)
             {
-                // Without fresh permissions nothing can be kept: end every subscription.
-                logger.LogError(ex, "Could not re-check the hub subscriptions of connection {ConnectionId}; ending them.", connection.ConnectionId);
+                // The re-check stopped partway, so the connection may hold subscriptions nothing checked. Closing it
+                // ends them all, and the client rejoins with each join checked afresh. The other connections are
+                // still checked, and the change that was made doesn't fail. Nothing cancels a re-check, so a
+                // cancellation here is a dependency's own.
+                logger.LogError(ex, "Could not re-check the hub subscriptions of connection {ConnectionId}; closing it.", connection.ConnectionId);
+                CloseForReconnect(connection.Context);
+            }
+        }
+    }
 
-                foreach (var (group, (subscription, _, _)) in connection.Groups.ToList())
+    /// <summary>
+    /// Closes the connection so that its client reconnects. <see cref="HubCallerContext.Abort"/> would close it with
+    /// reconnecting disallowed, and SignalR clients then stay disconnected; a close requested through the
+    /// connection's lifetime feature, as at a graceful shutdown, allows it.
+    /// </summary>
+    public static void CloseForReconnect(HubCallerContext context)
+    {
+        if (context.Features.Get<IConnectionLifetimeNotificationFeature>() is { } lifetime)
+            lifetime.RequestClose();
+        else
+            context.Abort();
+    }
+
+    private async Task RevalidateAsync(HubConnectionAccess connection, CancellationToken cancellationToken)
+    {
+        var revoked = new List<HubSubscription>();
+
+        await connection.Lock.WaitAsync(cancellationToken);
+
+        try
+        {
+            var user = await refresher.RefreshAsync(connection.Context, bypassCache: true);
+
+            foreach (var (group, (subscription, check, _)) in connection.Groups.ToList())
+            {
+                if (!await Allowed(check, user, connection, cancellationToken))
                 {
                     await lifetimeManager.RemoveFromGroupAsync(connection.ConnectionId, group, cancellationToken);
                     connection.Groups.TryRemove(group, out _);
                     revoked.Add(subscription);
                 }
+            }
 
-                foreach (var stream in connection.Streams.Keys)
+            foreach (var stream in connection.Streams.Keys)
+            {
+                if (!await Allowed(stream.Check, user, connection, cancellationToken))
                 {
                     stream.Revoke();
                     revoked.Add(stream.Subscription);
                 }
             }
-            finally
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Without fresh permissions nothing can be kept: end every subscription.
+            logger.LogError(ex, "Could not re-check the hub subscriptions of connection {ConnectionId}; ending them.", connection.ConnectionId);
+
+            foreach (var (group, (subscription, _, _)) in connection.Groups.ToList())
             {
-                connection.Lock.Release();
+                await lifetimeManager.RemoveFromGroupAsync(connection.ConnectionId, group, cancellationToken);
+                connection.Groups.TryRemove(group, out _);
+                revoked.Add(subscription);
             }
 
-            // A user who can't see the project any more isn't shown to the others as having it open.
-            foreach (var projectId in revoked.Where(x => x.Kind == HubSubscription.Project && x.Id.HasValue).Select(x => x.Id.Value))
+            foreach (var stream in connection.Streams.Keys)
             {
-                if (presence.Leave(projectId, connection.ConnectionId) is { Changed: true } left)
-                    await TrySendPresence(left.State, cancellationToken);
+                stream.Revoke();
+                revoked.Add(stream.Subscription);
             }
+        }
+        finally
+        {
+            connection.Lock.Release();
+        }
 
-            if (revoked.Count > 0)
-            {
-                await lifetimeManager.SendConnectionAsync(connection.ConnectionId, ProjectHubMethods.SubscriptionsRevoked,
-                    [revoked], cancellationToken);
-            }
+        // A user who can't see the project any more isn't shown to the others as having it open.
+        foreach (var projectId in revoked.Where(x => x.Kind == HubSubscription.Project && x.Id.HasValue).Select(x => x.Id.Value))
+        {
+            if (presence.Leave(projectId, connection.ConnectionId) is { Changed: true } left)
+                await TrySendPresence(left.State, cancellationToken);
+        }
+
+        if (revoked.Count > 0)
+        {
+            await lifetimeManager.SendConnectionAsync(connection.ConnectionId, ProjectHubMethods.SubscriptionsRevoked,
+                [revoked], cancellationToken);
         }
     }
 
