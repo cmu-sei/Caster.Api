@@ -110,6 +110,18 @@ public class AiInventoryTests
     }
 
     [Fact]
+    public void Check_says_an_expression_was_not_checked_instead_of_looking_it_up()
+    {
+        var inventory = AiInventory.Load(Service(("default", InfrastructureProviders.Proxmox, Proxmox())), null);
+        var warnings = new List<string>();
+
+        inventory.Check([new AiNameUse(AiInventoryKind.Template, "9000 + var.offset", "dc.tf proxmox_virtual_environment_vm.dc", Hypervisors.Proxmox, ByVmId: true, Unresolved: true)], warnings);
+
+        var warning = Assert.Single(warnings);
+        Assert.Equal("dc.tf proxmox_virtual_environment_vm.dc: the template vmid 9000 + var.offset is an expression, so it was not checked against the inventory.", warning);
+    }
+
+    [Fact]
     public void The_prompt_lists_templates_networks_and_datastores_with_their_details()
     {
         var prompt = AiInventory.Load(Service(("default", InfrastructureProviders.Proxmox, Proxmox())), null).BuildPromptSection();

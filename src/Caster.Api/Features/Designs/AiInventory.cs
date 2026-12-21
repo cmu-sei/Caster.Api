@@ -103,7 +103,9 @@ public class AiInventoryReference
 /// A name a draft uses for something that must exist on a hypervisor. Hypervisor is null when the
 /// use does not say which; ByVmId is a Proxmox template given by its vmid.
 /// </summary>
-public record AiNameUse(AiInventoryKind Kind, string Name, string Where, string Hypervisor = null, bool ByVmId = false);
+/// <param name="Unresolved">Set by an expression whose value is only known when Terraform runs, such as
+/// <c>9000 + var.offset</c>; Name is then the expression, and the use is reported unchecked rather than looked up.</param>
+public record AiNameUse(AiInventoryKind Kind, string Name, string Where, string Hypervisor = null, bool ByVmId = false, bool Unresolved = false);
 
 /// <summary>
 /// The inventory of the hypervisors a draft targets, as the model is shown it and as the draft is
@@ -356,8 +358,13 @@ public class AiInventory
         if (Sources.Count == 0)
             return;
 
+        uses = uses.ToList();
+        // a value only Terraform can work out is said to be unchecked, not taken as found or as missing
+        foreach (var unresolved in uses.Where(u => u.Unresolved).DistinctBy(u => (u.Kind, u.Name, u.Where)))
+            warnings.Add($"{unresolved.Where}: the {Label(unresolved.Kind)}{(unresolved.ByVmId ? " vmid" : "")} {unresolved.Name} is an expression, so it was not checked against the inventory.");
+
         foreach (var group in uses
-            .Where(u => !string.IsNullOrWhiteSpace(u.Name))
+            .Where(u => !u.Unresolved && !string.IsNullOrWhiteSpace(u.Name))
             .GroupBy(u => (u.Kind, Name: u.Name.Trim(), u.Hypervisor, u.ByVmId)))
         {
             var (kind, name, hypervisor, byVmId) = group.Key;

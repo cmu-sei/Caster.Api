@@ -46,6 +46,45 @@ public class AiTerraformReferencesTests
     }
 
     [Fact]
+    public void NameUses_marks_a_computed_vmid_unresolved_rather_than_reading_its_first_number()
+    {
+        var uses = AiTerraformReferences.NameUses("dc.tf", """
+            resource "proxmox_virtual_environment_vm" "dc" {
+              clone {
+                vm_id = 9000 + var.offset
+              }
+            }
+            """).ToList();
+
+        var use = Assert.Single(uses);
+        Assert.True(use.Unresolved);
+        Assert.True(use.ByVmId);
+        Assert.Equal("9000 + var.offset", use.Name);
+    }
+
+    [Fact]
+    public void NameUses_marks_an_interpolated_name_unresolved_and_skips_a_lone_reference()
+    {
+        var uses = AiTerraformReferences.NameUses("net.tf", """
+            resource "proxmox_virtual_environment_vm" "web" {
+              network_device {
+                bridge = "web-${var.team}"
+              }
+              network_device {
+                bridge = "${var.uplink}"
+              }
+              network_device {
+                bridge = var.lan
+              }
+            }
+            """).ToList();
+
+        var use = Assert.Single(uses);
+        Assert.Equal(AiInventoryKind.Network, use.Kind);
+        Assert.True(use.Unresolved);
+    }
+
+    [Fact]
     public void NameUses_reads_a_Telmate_machine()
     {
         var uses = AiTerraformReferences.NameUses("vm.tf", """

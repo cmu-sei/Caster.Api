@@ -87,6 +87,22 @@ namespace Caster.Api.Tests.Domain.Services.Modules
         }
 
         [Fact]
+        public void Skips_Hcl_That_Does_Not_Parse_And_Reads_The_Other_Files()
+        {
+            Write("broken.tf", "terraform {\n  required_providers {\n    p = { source = \"vmware/vsphere\" }\n");
+            Write("versions.tf", """
+                terraform {
+                  required_providers {
+                    proxmox = { "source" = "bpg/proxmox" }
+                    pinned  = { source = var.not_a_literal }
+                  }
+                }
+                """);
+
+            Assert.Equal(["bpg/proxmox"], TerraformProviderReader.Read(_dir));
+        }
+
+        [Fact]
         public void Missing_Directory_Declares_Nothing()
         {
             Assert.Empty(TerraformProviderReader.Read(Path.Combine(_dir, "missing")));

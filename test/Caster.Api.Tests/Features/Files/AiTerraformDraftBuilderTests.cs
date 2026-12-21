@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
 using Caster.Api.Domain.Models;
+using Caster.Api.Domain.Services.Terraform;
 using Caster.Api.Features.Designs;
 using Caster.Api.Features.Files;
 using Caster.Api.Infrastructure.Options;
@@ -281,23 +282,48 @@ public class AiTerraformDraftBuilderTests
     [InlineData("locals {\n  s = \"${var.a}-${join(\",\", var.b)}\"\n}\n")]
     [InlineData("# } a comment\n// ] another\n/* ) and\n a block */\nx = 1\n")]
     [InlineData("locals {\n  script = <<-EOT\n    if [ -z \"$X\" ]; then {\n  EOT\n}\n")]
-    public void Balanced_accepts_valid_hcl(string content) =>
-        Assert.True(AiTerraformDraftBuilder.Balanced(content));
+    [InlineData("a {\n  b {\n  }\n} # c\n")]
+    [InlineData("a { x = 1 }")]
+    public void Parse_accepts_valid_hcl(string content) =>
+        Assert.NotNull(TerraformHcl.Parse(content, out _));
 
     [Theory]
     [InlineData("resource \"a\" \"b\" {\n")]
     [InlineData("x = [1, 2}\n")]
     [InlineData("x = \"unterminated\n")]
     [InlineData("x = <<EOT\nnever ends\n")]
-    public void Balanced_rejects_broken_hcl(string content) =>
-        Assert.False(AiTerraformDraftBuilder.Balanced(content));
+    [InlineData("resource \"a\" \"b\" {\n  x = 1\n")]
+    [InlineData("a {\n  b {\n    x = 1\n  }\n")]
+    public void Parse_rejects_broken_hcl_and_says_why(string content)
+    {
+        Assert.Null(TerraformHcl.Parse(content, out var error));
+        Assert.False(string.IsNullOrWhiteSpace(error));
+    }
 
     [Fact]
-    public void Review_warns_about_unbalanced_braces()
+    public void Review_warns_about_a_file_that_is_not_valid_hcl()
     {
         var draft = Review("""{"summary":"s","files":[{"name":"bad.tf","content":"resource \"a\" \"b\" {\n"}]}""");
 
-        Assert.Contains(draft.Warnings, w => w.Contains("bad.tf: its braces"));
+        Assert.Contains(draft.Warnings, w => w.StartsWith("bad.tf: it is not valid HCL"));
+    }
+
+    [Fact]
+    public void Review_does_not_take_two_aliased_providers_for_duplicates()
+    {
+        const string providers = "provider \"vsphere\" {\n  alias = \"primary\"\n}\nprovider \"vsphere\" {\n  alias = \"secondary\"\n}\n";
+        var draft = Review(JsonSerializer.Serialize(new { summary = "s", files = new[] { new { name = "providers.tf", content = providers } } }));
+
+        Assert.DoesNotContain(draft.Warnings, w => w.Contains("vsphere"));
+    }
+
+    [Fact]
+    public void Review_warns_about_two_providers_with_the_same_alias()
+    {
+        const string providers = "provider \"vsphere\" {\n  alias = \"a\"\n}\nprovider \"vsphere\" {\n  alias = \"a\"\n}\n";
+        var draft = Review(JsonSerializer.Serialize(new { summary = "s", files = new[] { new { name = "providers.tf", content = providers } } }));
+
+        Assert.Contains(draft.Warnings, w => w.Contains("vsphere"));
     }
 
     [Fact]

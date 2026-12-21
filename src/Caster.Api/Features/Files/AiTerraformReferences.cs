@@ -6,86 +6,95 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
 using Caster.Api.Domain.Models;
+using Caster.Api.Domain.Services.Terraform;
 using Caster.Api.Features.Designs;
+using TerraformDotnet.Hcl.Nodes;
 
 namespace Caster.Api.Features.Files;
 
 /// <summary>
-/// Reads what Terraform says about the range from HCL: which hypervisors it builds on, the template,
-/// network and datastore names it sets as literals, and the networks it creates itself. Regular
-/// expressions over the text, not a parser: enough to check a draft, not to plan it.
+/// Reads what Terraform says about the range from HCL, through the shared parser (<see cref="TerraformHcl"/>): which
+/// hypervisors it builds on, the template, network and datastore names it sets as literals, the ones it sets by an
+/// expression that can only be known when Terraform runs, and the networks it creates itself. A file that is not valid
+/// HCL says nothing here; the draft reports it on its own.
 /// </summary>
 public static class AiTerraformReferences
 {
-    // a top-level block: resource "type" "name" {, data "type" "name" {, variable "name" {
-    private static readonly Regex BlockStart = new(
-        @"^[ \t]*(resource|data|variable)[ \t]+""([^""]+)""(?:[ \t]+""([^""]+)"")?[ \t]*\{",
-        RegexOptions.Multiline);
-
-    private static readonly Regex NameArgument = new(@"^\s*name\s*=\s*""([^""$]+)""", RegexOptions.Multiline);
-    private static readonly Regex IdArgument = new(@"^\s*(?:id|vnet)\s*=\s*""([^""$]+)""", RegexOptions.Multiline);
-    private static readonly Regex Default = new(@"^\s*default\s*=\s*""([^""$]+)""", RegexOptions.Multiline);
-    private static readonly Regex Bridge = new(@"\bbridge\s*=\s*""([^""$]+)""");
-    private static readonly Regex CloneByName = new(@"\bclone\s*=\s*""([^""$]+)""");
-    private static readonly Regex CloneByVmId = new(@"\bclone\s*\{[^{}]*?\bvm_id\s*=\s*(\d+)", RegexOptions.Singleline);
-    private static readonly Regex ProxmoxDatastore = new(@"\b(?:datastore_id|storage)\s*=\s*""([^""$]+)""");
-    private static readonly Regex TfvarsAssignment = new(@"^\s*([A-Za-z_][A-Za-z0-9_-]*)\s*=\s*""([^""$]+)""", RegexOptions.Multiline);
-    private static readonly Regex ProviderSource = new(@"source\s*=\s*""(?:[^""/]+/)?(?:bpg|telmate|hashicorp|vmware)/(proxmox|vsphere)""", RegexOptions.IgnoreCase);
-    private static readonly Regex ResourceType = new(@"^\s*(?:(?:resource|data)\s+""|provider\s+"")(proxmox|vsphere)[_""]", RegexOptions.Multiline | RegexOptions.IgnoreCase);
-
-    // resources that create a network a machine can then attach to by name
-    private static readonly Dictionary<string, (string Hypervisor, Regex Name)> NetworkResources = new()
+    // resources that create a network a machine can then attach to by name, and the argument that names it
+    private static readonly Dictionary<string, (string Hypervisor, string[] Names)> NetworkResources = new()
     {
-        ["proxmox_virtual_environment_network_linux_bridge"] = (Hypervisors.Proxmox, NameArgument),
-        ["proxmox_virtual_environment_network_linux_vlan"] = (Hypervisors.Proxmox, NameArgument),
-        ["proxmox_virtual_environment_sdn_vnet"] = (Hypervisors.Proxmox, IdArgument),
-        ["proxmox_sdn_vnet"] = (Hypervisors.Proxmox, IdArgument),
-        ["vsphere_distributed_port_group"] = (Hypervisors.VSphere, NameArgument),
-        ["vsphere_host_port_group"] = (Hypervisors.VSphere, NameArgument),
+        ["proxmox_virtual_environment_network_linux_bridge"] = (Hypervisors.Proxmox, ["name"]),
+        ["proxmox_virtual_environment_network_linux_vlan"] = (Hypervisors.Proxmox, ["name"]),
+        ["proxmox_virtual_environment_sdn_vnet"] = (Hypervisors.Proxmox, ["id", "vnet"]),
+        ["proxmox_sdn_vnet"] = (Hypervisors.Proxmox, ["id", "vnet"]),
+        ["vsphere_distributed_port_group"] = (Hypervisors.VSphere, ["name"]),
+        ["vsphere_host_port_group"] = (Hypervisors.VSphere, ["name"]),
     };
 
+    private static readonly Regex ProviderSource = new(@"^(?:[^/]+/)?(?:bpg|telmate|hashicorp|vmware)/(proxmox|vsphere)$", RegexOptions.IgnoreCase);
+    private static readonly Regex ProviderType = new(@"^(proxmox|vsphere)(_|$)", RegexOptions.IgnoreCase);
+
+    // a module source whose last path part names a network, e.g. git::https://host/crucible-modules/proxmox-network?ref=v1
+    private static readonly Regex NetworkModuleSource = new(@"/[^/?]*network[^/?]*(\?.*)?$", RegexOptions.IgnoreCase);
+
     /// <summary>
-    /// The hypervisors the files build on, from their provider blocks and sources and resource types, in
-    /// <see cref="Hypervisors.All"/> order. Empty when they name neither.
+    /// The hypervisors the files build on, from their required providers' sources and their resource, data and provider
+    /// types, in <see cref="Hypervisors.All"/> order. Empty when they name neither.
     /// </summary>
     public static string[] DetectHypervisors(IEnumerable<string> contents)
     {
         var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var content in contents.Select(Strip))
+        foreach (var file in contents.Select(TerraformHcl.Parse).Where(f => f != null))
         {
-            foreach (Match m in ProviderSource.Matches(content))
-                found.Add(m.Groups[1].Value);
-            foreach (Match m in ResourceType.Matches(content))
-                found.Add(m.Groups[1].Value);
+            foreach (var block in file.Body.Blocks.Where(b => b.Type == "terraform"))
+                foreach (var required in block.Body.Blocks.Where(b => b.Type == "required_providers"))
+                    foreach (var provider in required.Body.Attributes)
+                        if (provider.Value is HclObjectExpression o
+                            && o.Elements.FirstOrDefault(e => Key(e) == "source") is { } source
+                            && TerraformHcl.Literal(source.Value) is { } address
+                            && ProviderSource.Match(address.Trim()) is { Success: true } m)
+                            found.Add(m.Groups[1].Value);
+
+            foreach (var block in file.Body.Blocks.Where(b => b.Type is "resource" or "data" or "provider" && b.Labels.Count > 0))
+                if (ProviderType.Match(block.Labels[0]) is { Success: true } m)
+                    found.Add(m.Groups[1].Value);
         }
         return Hypervisors.All.Where(h => found.Contains(h)).ToArray();
     }
 
     /// <summary>
-    /// The template, network and datastore names the file sets as literals.
+    /// The template, network and datastore names the file sets: as literals, to be looked up, and by an expression,
+    /// marked <see cref="AiNameUse.Unresolved"/>. One that only names a variable or a data source is left to where that
+    /// is set.
     /// </summary>
     public static IEnumerable<AiNameUse> NameUses(string fileName, string content)
     {
-        content = Strip(content);
+        var file = TerraformHcl.Parse(content);
+        if (file == null)
+            yield break;
+
         if (fileName.EndsWith(".tfvars", StringComparison.OrdinalIgnoreCase))
         {
-            foreach (Match m in TfvarsAssignment.Matches(content))
-                if (KindOfVariable(m.Groups[1].Value) is { } kind)
-                    yield return new AiNameUse(kind, m.Groups[2].Value, $"{fileName} {m.Groups[1].Value}", ByVmId: IsVmId(kind, m.Groups[2].Value));
+            foreach (var assignment in file.Body.Attributes)
+                if (KindOfVariable(assignment.Name) is { } kind && Use(kind, assignment.Value, content, $"{fileName} {assignment.Name}", null) is { } use)
+                    yield return use;
             yield break;
         }
 
-        foreach (var (keyword, type, name, body) in Blocks(content))
+        foreach (var block in file.Body.Blocks)
         {
-            var where = keyword == "variable" ? $"{fileName} variable {type}" : $"{fileName} {type}.{name}";
-            if (keyword == "variable")
+            if (block.Type == "variable" && block.Labels.Count == 1)
             {
-                if (KindOfVariable(type) is { } kind && Default.Match(body) is { Success: true } d)
-                    yield return new AiNameUse(kind, d.Groups[1].Value, where, ByVmId: IsVmId(kind, d.Groups[1].Value));
+                if (KindOfVariable(block.Labels[0]) is { } kind && TerraformHcl.Attribute(block.Body, "default") is { } d
+                    && Use(kind, d.Value, content, $"{fileName} variable {block.Labels[0]}", null) is { } use)
+                    yield return use;
                 continue;
             }
+            if (block.Labels.Count != 2)
+                continue;
+            var (type, where) = (block.Labels[0], $"{fileName} {block.Labels[0]}.{block.Labels[1]}");
 
-            if (keyword == "data" && type.StartsWith("vsphere_", StringComparison.Ordinal))
+            if (block.Type == "data" && type.StartsWith("vsphere_", StringComparison.Ordinal))
             {
                 var kind = type switch
                 {
@@ -94,33 +103,54 @@ public static class AiTerraformReferences
                     "vsphere_datastore" => AiInventoryKind.Datastore,
                     _ => (AiInventoryKind?)null
                 };
-                if (kind != null && NameArgument.Match(body) is { Success: true } n)
-                    yield return new AiNameUse(kind.Value, n.Groups[1].Value, where, Hypervisors.VSphere);
+                if (kind != null && TerraformHcl.Attribute(block.Body, "name") is { } n && Use(kind.Value, n.Value, content, where, Hypervisors.VSphere) is { } use)
+                    yield return use;
                 continue;
             }
 
-            if (keyword == "resource" && (type == "proxmox_virtual_environment_vm" || type == "proxmox_vm_qemu"))
+            if (block.Type == "resource" && type is "proxmox_virtual_environment_vm" or "proxmox_vm_qemu")
             {
-                foreach (Match m in Bridge.Matches(body))
-                    yield return new AiNameUse(AiInventoryKind.Network, m.Groups[1].Value, where, Hypervisors.Proxmox);
-                foreach (Match m in CloneByVmId.Matches(body))
-                    yield return new AiNameUse(AiInventoryKind.Template, m.Groups[1].Value, where, Hypervisors.Proxmox, ByVmId: true);
-                foreach (Match m in CloneByName.Matches(body))
-                    yield return new AiNameUse(AiInventoryKind.Template, m.Groups[1].Value, where, Hypervisors.Proxmox);
-                foreach (Match m in ProxmoxDatastore.Matches(body))
-                    yield return new AiNameUse(AiInventoryKind.Datastore, m.Groups[1].Value, where, Hypervisors.Proxmox);
+                // at any depth: network_device, a dynamic block's content, disk, initialization
+                foreach (var attribute in TerraformHcl.AllAttributes(block.Body).Where(a => a.Name == "bridge"))
+                    if (Use(AiInventoryKind.Network, attribute.Value, content, where, Hypervisors.Proxmox) is { } use)
+                        yield return use;
+                // bpg: clone { vm_id = 9000 }; Telmate: clone = "template-name"
+                foreach (var clone in TerraformHcl.Descendants(block.Body).Where(b => b.Type == "clone"))
+                    if (TerraformHcl.Attribute(clone.Body, "vm_id") is { } id && Use(AiInventoryKind.Template, id.Value, content, where, Hypervisors.Proxmox, byVmId: true) is { } use)
+                        yield return use;
+                if (TerraformHcl.Attribute(block.Body, "clone") is { } byName && Use(AiInventoryKind.Template, byName.Value, content, where, Hypervisors.Proxmox) is { } named)
+                    yield return named;
+                foreach (var attribute in TerraformHcl.AllAttributes(block.Body).Where(a => a.Name is "datastore_id" or "storage"))
+                    if (Use(AiInventoryKind.Datastore, attribute.Value, content, where, Hypervisors.Proxmox) is { } use)
+                        yield return use;
             }
         }
     }
 
+    // a literal is looked up; an expression is reported unchecked; a bare reference is checked where it is set
+    private static AiNameUse Use(AiInventoryKind kind, HclExpression value, string content, string where, string hypervisor, bool byVmId = false)
+    {
+        if (TerraformHcl.Literal(value) is { } literal)
+        {
+            if (string.IsNullOrWhiteSpace(literal))
+                return null;
+            return new AiNameUse(kind, literal, where, hypervisor, ByVmId: byVmId || IsVmId(kind, literal));
+        }
+        if (TerraformHcl.IsReference(value) || value is HclLiteralExpression { Kind: HclLiteralKind.Null })
+            return null;
+        return new AiNameUse(kind, TerraformHcl.Text(content, value), where, hypervisor, ByVmId: byVmId, Unresolved: true);
+    }
+
     /// <summary>
-    /// The networks the files create, which a draft may use though the inventory does not have them yet.
+    /// The networks the files create, named literally, which a draft may use though the inventory does not have them yet.
     /// </summary>
     public static IEnumerable<string> CreatedNetworks(string content)
     {
-        foreach (var (keyword, type, _, body) in Blocks(Strip(content)))
-            if (keyword == "resource" && NetworkResources.TryGetValue(type, out var resource) && resource.Name.Match(body) is { Success: true } m)
-                yield return m.Groups[1].Value;
+        var file = TerraformHcl.Parse(content);
+        foreach (var block in file?.Body.Blocks ?? [])
+            if (block.Type == "resource" && block.Labels.Count == 2 && NetworkResources.TryGetValue(block.Labels[0], out var resource)
+                && resource.Names.Select(n => TerraformHcl.Literal(TerraformHcl.Attribute(block.Body, n)?.Value)).FirstOrDefault(n => n != null) is { } name)
+                yield return name;
     }
 
     /// <summary>
@@ -129,15 +159,11 @@ public static class AiTerraformReferences
     /// </summary>
     public static bool CreatesNetworks(string content)
     {
-        return Blocks(Strip(content)).Any(b => b.Keyword == "resource" && NetworkResources.ContainsKey(b.Type))
-            || NetworkModuleSource.IsMatch(content ?? "");
+        var file = TerraformHcl.Parse(content);
+        return (file?.Body.Blocks ?? []).Any(b =>
+            (b.Type == "resource" && b.Labels.Count == 2 && NetworkResources.ContainsKey(b.Labels[0]))
+            || (b.Type == "module" && TerraformHcl.Literal(TerraformHcl.Attribute(b.Body, "source")?.Value) is { } source && NetworkModuleSource.IsMatch(source)));
     }
-
-    // a module source whose last path part names a network, e.g. git::https://host/crucible-modules/proxmox-network?ref=v1;
-    // read unstripped, as stripping comments cuts a URL at its //
-    private static readonly Regex NetworkModuleSource = new(
-        @"^[ \t]*module[ \t]+""[^""]+""[ \t]*\{[^}]*?\bsource[ \t]*=[ \t]*""[^""?]*/[^/""?]*network[^/""?]*(\?[^""]*)?""",
-        RegexOptions.Multiline | RegexOptions.IgnoreCase);
 
     /// <summary>
     /// The kind of name a variable holds, from its name: template, network or datastore. Null for any other.
@@ -157,34 +183,10 @@ public static class AiTerraformReferences
     private static bool IsVmId(AiInventoryKind kind, string value) =>
         kind == AiInventoryKind.Template && value.Length > 0 && value.All(char.IsDigit);
 
-    private static string Strip(string content) => AiTerraformDraftBuilder.StripComments(content);
-
-    /// <summary>
-    /// Each top-level resource, data and variable block with its body, found by matching braces
-    /// outside strings.
-    /// </summary>
-    public static IEnumerable<(string Keyword, string Type, string Name, string Body)> Blocks(string content)
+    // an object key, written bare (source = ...) or quoted ("source" = ...)
+    private static string Key(HclObjectElement element) => element.Key switch
     {
-        content ??= "";
-        foreach (Match m in BlockStart.Matches(content))
-        {
-            var start = m.Index + m.Length;
-            var depth = 1;
-            var inString = false;
-            var i = start;
-            for (; i < content.Length && depth > 0; i++)
-            {
-                var c = content[i];
-                if (inString)
-                {
-                    if (c == '\\') i++;
-                    else if (c == '"') inString = false;
-                }
-                else if (c == '"') inString = true;
-                else if (c == '{') depth++;
-                else if (c == '}') depth--;
-            }
-            yield return (m.Groups[1].Value, m.Groups[2].Value, m.Groups[3].Success ? m.Groups[3].Value : null, content[start..Math.Max(start, i - 1)]);
-        }
-    }
+        HclVariableExpression v => v.Name,
+        var e => TerraformHcl.Literal(e)
+    };
 }

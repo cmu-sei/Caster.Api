@@ -6,7 +6,9 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
-using System.Text.RegularExpressions;
+
+using Caster.Api.Domain.Services.Terraform;
+using TerraformDotnet.Hcl.Nodes;
 
 namespace Caster.Api.Domain.Services.Modules;
 
@@ -17,9 +19,6 @@ namespace Caster.Api.Domain.Services.Modules;
 /// </summary>
 public static class TerraformProviderReader
 {
-    private static readonly Regex RequiredProviders = new(@"\brequired_providers\s*\{");
-    private static readonly Regex Source = new(@"\bsource\s*=\s*""([^""]+)""");
-
     /// <summary>
     /// Lower-cased, distinct and sorted. Empty when the root declares none, as a Module
     /// that only uses built-in or implicit providers does.
@@ -49,16 +48,29 @@ public static class TerraformProviderReader
         return sources.ToArray();
     }
 
+    /// <summary>
+    /// The sources of <c>terraform { required_providers { name = { source = "..." } } }</c>, through the shared parser. A
+    /// file that is not valid HCL declares nothing we can use, as with a <c>.tf.json</c> that does not parse.
+    /// </summary>
     public static void ReadHcl(string text, ISet<string> sources)
     {
-        text = StripComments(text);
-        foreach (Match match in RequiredProviders.Matches(text))
-        {
-            var block = BalancedBlock(text, match.Index + match.Length - 1);
-            foreach (Match source in Source.Matches(block))
-                sources.Add(source.Groups[1].Value.Trim().ToLowerInvariant());
-        }
+        var file = TerraformHcl.Parse(text);
+        foreach (var terraform in file?.Body.Blocks.Where(b => b.Type == "terraform") ?? [])
+            foreach (var required in terraform.Body.Blocks.Where(b => b.Type == "required_providers"))
+                foreach (var provider in required.Body.Attributes)
+                    if (provider.Value is HclObjectExpression o
+                        && o.Elements.FirstOrDefault(e => Key(e) == "source") is { } source
+                        && TerraformHcl.Literal(source.Value) is { } address
+                        && !string.IsNullOrWhiteSpace(address))
+                        sources.Add(address.Trim().ToLowerInvariant());
     }
+
+    // an object key, written bare (source = ...) or quoted ("source" = ...)
+    private static string Key(HclObjectElement element) => element.Key switch
+    {
+        HclVariableExpression v => v.Name,
+        var e => TerraformHcl.Literal(e)
+    };
 
     public static void ReadJson(byte[] json, ISet<string> sources)
     {
@@ -96,72 +108,4 @@ public static class TerraformProviderReader
             JsonValueKind.Array => element.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.Object),
             _ => []
         };
-
-    // Drops #, // and /* */ comments, leaving strings (which may hold // in a URL) alone.
-    private static string StripComments(string text)
-    {
-        var sb = new System.Text.StringBuilder(text.Length);
-        var inString = false;
-        for (var i = 0; i < text.Length; i++)
-        {
-            var c = text[i];
-            if (inString)
-            {
-                sb.Append(c);
-                if (c == '\\' && i + 1 < text.Length)
-                    sb.Append(text[++i]);
-                else if (c == '"')
-                    inString = false;
-            }
-            else if (c == '"')
-            {
-                inString = true;
-                sb.Append(c);
-            }
-            else if (c == '#' || (c == '/' && i + 1 < text.Length && text[i + 1] == '/'))
-            {
-                while (i < text.Length && text[i] != '\n')
-                    i++;
-                sb.Append('\n');
-            }
-            else if (c == '/' && i + 1 < text.Length && text[i + 1] == '*')
-            {
-                var end = text.IndexOf("*/", i + 2, StringComparison.Ordinal);
-                i = end < 0 ? text.Length : end + 1;
-                sb.Append(' ');
-            }
-            else
-            {
-                sb.Append(c);
-            }
-        }
-        return sb.ToString();
-    }
-
-    // The text between the brace at openIndex and its match, ignoring braces in strings.
-    private static string BalancedBlock(string text, int openIndex)
-    {
-        var depth = 0;
-        var inString = false;
-        for (var i = openIndex; i < text.Length; i++)
-        {
-            var c = text[i];
-            if (inString)
-            {
-                if (c == '\\')
-                    i++;
-                else if (c == '"')
-                    inString = false;
-                continue;
-            }
-
-            if (c == '"')
-                inString = true;
-            else if (c == '{')
-                depth++;
-            else if (c == '}' && --depth == 0)
-                return text[(openIndex + 1)..i];
-        }
-        return text[(openIndex + 1)..];
-    }
 }

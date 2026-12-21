@@ -85,7 +85,7 @@ These are starting points to try, not measured results. Set `Ai:Prices` and comp
 
 ### Grounding in the inventory
 
-For a caller who can read the project's inventory (`ViewProject` on the project, or `ViewInfrastructure`), drafts are also shown the VM templates, networks and datastores of the [inventory](Inventory.md) connections assigned to the project, directly or through its group, for the draft's hypervisor, compactly and within a budget. A caller who holds `ViewInfrastructure` still sees only the project's connections, so a template on a cluster the project is not assigned is not taken for one it can use. The template, network and datastore names a draft sets are then looked up there, and an unknown one is a warning in the review.
+For a caller who can read the project's inventory (`ViewProject` on the project, or `ViewInfrastructure`), drafts are also shown the VM templates, networks and datastores of the [inventory](Inventory.md) connections assigned to the project, directly or through its group, for the draft's hypervisor, compactly and within a budget. A caller who holds `ViewInfrastructure` still sees only the project's connections, so a template on a cluster the project is not assigned is not taken for one it can use. The template, network and datastore names a draft sets are then looked up there, and an unknown one is a warning in the review. A name written as an expression, such as `9000 + var.offset` or `"web-${var.team}"`, has a value only Terraform can work out, so the review says it was not checked instead of looking it up. A name taken from a variable is checked where the variable gets its value.
 
 The review says when a draft was not checked and why: the inventory is not enabled, no connection is assigned to the project, it could not be read, or the caller cannot read the project's inventory. The draft still goes ahead.
 
@@ -98,6 +98,8 @@ A draft comes back with a summary, notes and warnings. Both kinds of draft are a
 - machines that bypass segmentation,
 - an attacker beside the critical assets, when the plan has an attacker,
 - disk beyond what the datastores have free.
+
+Each Terraform file is also read with an HCL parser. A file that does not parse, including one that ends partway through a block, is a warning, and so is a block that two files declare, such as two `provider` blocks with the same alias.
 
 Each machine's size is taken from the plan, or from its template's size in the inventory. A machine with neither is left out of the totals, and the review says how many are unsized.
 

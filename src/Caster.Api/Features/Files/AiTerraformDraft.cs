@@ -9,7 +9,9 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using Caster.Api.Domain.Services.Terraform;
 using Caster.Api.Features.Designs;
+using TerraformDotnet.Hcl.Nodes;
 
 namespace Caster.Api.Features.Files;
 
@@ -85,15 +87,8 @@ public static class AiTerraformDraftBuilder
 
     private static readonly Regex FileName = new(@"^[A-Za-z0-9_][A-Za-z0-9._-]{0,254}$");
 
-    // a resource that builds a machine, which a draft should describe in its topology plan
-    private static readonly Regex Machine = new(
-        @"^\s*resource\s+""(proxmox_virtual_environment_vm|proxmox_vm_qemu|vsphere_virtual_machine)""",
-        RegexOptions.Multiline);
-
-    // a top-level block that declares a name Terraform requires to be unique in the root module
-    private static readonly Regex Declaration = new(
-        @"^\s*(variable|output|module|provider)\s+""([^""]+)""|^\s*(resource|data)\s+""([^""]+)""\s+""([^""]+)""",
-        RegexOptions.Multiline);
+    // the resources that build a machine, which a draft should describe in its topology plan
+    private static readonly HashSet<string> MachineTypes = ["proxmox_virtual_environment_vm", "proxmox_vm_qemu", "vsphere_virtual_machine"];
 
     // A credential-like argument (password, secret, token, a key) set to a literal string rather than a variable. It may start
     // a line or follow { , or ; so a one-line block counts, and its value may hold an escaped quote or be one character long.
@@ -407,7 +402,7 @@ public static class AiTerraformDraftBuilder
         var created = contents.SelectMany(AiTerraformReferences.CreatedNetworks).ToHashSet(StringComparer.Ordinal);
 
         draft.Topology = AiTopology.Parse(input);
-        if (draft.Topology == null && (expected != null || draft.Files.Any(d => IsHcl(d.Name) && Machine.IsMatch(StripComments(d.Content)))))
+        if (draft.Topology == null && (expected != null || draft.Files.Any(d => IsHcl(d.Name) && BuildsMachine(d.Content))))
             draft.Warnings.Add(AiTopology.NoPlan);
         draft.Warnings.AddRange(AiTopology.Check(draft.Topology, inventory, hypervisor, expected));
         if (inventory != null)
@@ -436,8 +431,8 @@ public static class AiTerraformDraftBuilder
     {
         if (!IsHcl(file.Name))
             yield break;
-        if (!Balanced(file.Content))
-            yield return $"{file.Name}: its braces, brackets or quotes do not balance, so the plan will fail to parse it.";
+        if (TerraformHcl.Parse(file.Content, out var error) == null)
+            yield return $"{file.Name}: it is not valid HCL ({error}), so the plan will fail to parse it.";
         foreach (Match m in LiteralSecret.Matches(file.Content))
             yield return $"{file.Name}: {m.Groups[1].Value} is set to a literal value. Use a sensitive variable instead.";
     }
@@ -454,84 +449,47 @@ public static class AiTerraformDraftBuilder
             .Select(f => (Label: f.Editable ? f.Name : $"{f.DirectoryName}/{f.Name}", f.Content))
             .Concat(drafted.Where(d => IsHcl(d.Name)).Select(d => (Label: d.Name, d.Content)));
 
+        // a file that does not parse declares nothing here; it is reported as not valid HCL
         return sources
-            .SelectMany(s => Declaration.Matches(StripComments(s.Content)).Select(m => (Name: DeclaredName(m), s.Label)))
+            .SelectMany(s => Declarations(TerraformHcl.Parse(s.Content)).Select(name => (Name: name, s.Label)))
             .GroupBy(d => d.Name)
             .Where(g => g.Count() > 1)
             .Select(g => $"{g.Key} is declared more than once ({string.Join(", ", g.Select(d => d.Label))}); the plan will fail.");
     }
 
-    private static string DeclaredName(Match m) =>
-        m.Groups[1].Success ? $"{m.Groups[1].Value} \"{m.Groups[2].Value}\"" : $"{m.Groups[3].Value} \"{m.Groups[4].Value}\" \"{m.Groups[5].Value}\"";
+    /// <summary>
+    /// The names a file declares that Terraform requires to be unique in the root module. A provider is told apart by its
+    /// alias, so provider "vsphere" with alias primary and another with alias secondary are both allowed.
+    /// </summary>
+    private static IEnumerable<string> Declarations(HclFile file)
+    {
+        foreach (var block in file?.Body.Blocks ?? [])
+        {
+            switch (block.Type)
+            {
+                case "provider" when block.Labels.Count == 1:
+                    var alias = TerraformHcl.Attribute(block.Body, "alias");
+                    // an alias set by anything but a literal is an error Terraform reports itself
+                    yield return alias == null
+                        ? $"provider \"{block.Labels[0]}\""
+                        : $"provider \"{block.Labels[0]}\" alias \"{TerraformHcl.Literal(alias.Value)}\"";
+                    break;
+                case "variable" or "output" or "module" when block.Labels.Count == 1:
+                    yield return $"{block.Type} \"{block.Labels[0]}\"";
+                    break;
+                case "resource" or "data" when block.Labels.Count == 2:
+                    yield return $"{block.Type} \"{block.Labels[0]}\" \"{block.Labels[1]}\"";
+                    break;
+            }
+        }
+    }
+
+    private static bool BuildsMachine(string content) =>
+        (TerraformHcl.Parse(content)?.Body.Blocks ?? []).Any(b => b.Type == "resource" && b.Labels.Count == 2 && MachineTypes.Contains(b.Labels[0]));
 
     private static bool IsHcl(string name) =>
         name.EndsWith(".tf", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".tfvars", StringComparison.OrdinalIgnoreCase);
 
-    // drops comments so a commented-out block is not counted as declared
-    public static string StripComments(string content) =>
-        Regex.Replace(content ?? "", @"/\*.*?\*/|(#|//)[^\n]*", "", RegexOptions.Singleline);
-
-    /// <summary>
-    /// Whether braces, brackets and parentheses balance outside strings, comments and heredocs.
-    /// Interpolations inside strings are skipped whole.
-    /// </summary>
-    public static bool Balanced(string content)
-    {
-        var stack = new Stack<char>();
-        var lines = (content ?? "").Replace("\r\n", "\n").Split('\n');
-        string heredoc = null;
-        var inBlockComment = false;
-        foreach (var line in lines)
-        {
-            if (heredoc != null)
-            {
-                if (line.Trim() == heredoc)
-                    heredoc = null;
-                continue;
-            }
-            for (var i = 0; i < line.Length; i++)
-            {
-                var c = line[i];
-                if (inBlockComment)
-                {
-                    if (c == '*' && i + 1 < line.Length && line[i + 1] == '/') { inBlockComment = false; i++; }
-                    continue;
-                }
-                if (c == '#' || (c == '/' && i + 1 < line.Length && line[i + 1] == '/'))
-                    break;
-                if (c == '/' && i + 1 < line.Length && line[i + 1] == '*') { inBlockComment = true; i++; continue; }
-                if (c == '<' && i + 1 < line.Length && line[i + 1] == '<')
-                {
-                    var marker = Regex.Match(line[(i + 2)..], @"^-?([A-Za-z_][A-Za-z0-9_]*)\s*$");
-                    if (marker.Success) { heredoc = marker.Groups[1].Value; break; }
-                }
-                if (c == '"')
-                {
-                    // a string ends at the next unescaped quote outside an interpolation
-                    var depth = 0;
-                    for (i++; i < line.Length; i++)
-                    {
-                        if (line[i] == '\\') { i++; continue; }
-                        if (line[i] == '$' && i + 1 < line.Length && line[i + 1] == '{') { depth++; i++; continue; }
-                        if (line[i] == '}' && depth > 0) { depth--; continue; }
-                        if (line[i] == '"' && depth == 0) break;
-                    }
-                    if (i >= line.Length)
-                        return false;
-                    continue;
-                }
-                if (c is '{' or '[' or '(')
-                    stack.Push(c);
-                else if (c is '}' or ']' or ')')
-                {
-                    var open = c == '}' ? '{' : c == ']' ? '[' : '(';
-                    if (stack.Count == 0 || stack.Pop() != open)
-                        return false;
-                }
-            }
-        }
-        return stack.Count == 0 && heredoc == null && !inBlockComment;
-    }
 
     private static string GetString(JsonElement element, string property) =>
         element.ValueKind == JsonValueKind.Object && element.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.String
