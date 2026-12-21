@@ -316,17 +316,21 @@ namespace Caster.Api.Features.Runs.EventHandlers
         /// </summary>
         private async Task<Host> HostOfPlan(string workingDir, Guid projectId)
         {
-            var path = System.IO.Path.Combine(workingDir, Host.HostFileName);
+            // Read through WorkspaceFolder: the run's Terraform could have left a link in place of the file. It
+            // could have rewritten it too, so a repeated or odd line makes the host unknown rather than failing.
+            var text = await WorkspaceFolder.ReadAllTextAsync(workingDir, Host.HostFileName);
 
-            if (!System.IO.File.Exists(path))
+            if (text is null)
             {
                 return null;
             }
 
-            var values = (await System.IO.File.ReadAllLinesAsync(path))
+            var values = text.Split('\n')
                 .Select(x => x.Split('=', 2))
                 .Where(x => x.Length == 2)
-                .ToDictionary(x => x[0].Trim(), x => x[1].Trim().Trim('"'), StringComparer.Ordinal);
+                .GroupBy(x => x[0].Trim(), StringComparer.Ordinal)
+                .Where(x => x.Count() == 1)
+                .ToDictionary(x => x.Key, x => x.Single()[1].Trim().Trim('"'), StringComparer.Ordinal);
 
             if (!values.TryGetValue("vsphere_host_name", out var name) || !values.TryGetValue("vsphere_datastore", out var datastore))
             {

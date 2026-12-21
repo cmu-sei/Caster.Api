@@ -98,6 +98,41 @@ public class RunAddedHandlerTests(DatabaseFixture fixture) : DatabaseTestBase(fi
         Assert.Equal(RunStatus.Failed, await RunStatusOf(run));
     }
 
+    /// <summary>
+    /// The run's Terraform can replace its host file. A link, which could point at another workspace's, or a
+    /// file naming a key twice, leaves the host unknown: the plan fails rather than allocating somewhere else.
+    /// </summary>
+    [Theory]
+    [InlineData("link")]
+    [InlineData("repeated key")]
+    public async Task A_resumed_plan_whose_host_file_was_tampered_with_fails(string tampering)
+    {
+        var (run, workspace) = await SeedDynamicHostRun(PlanStatus.PostPlanning);
+        var planned = await Db.Hosts.SingleAsync(x => x.ProjectId == workspace.Directory.ProjectId, Ct);
+        var workingDir = workspace.GetPath(TestConfiguration.TerraformRootWorkingDirectory);
+        System.IO.Directory.CreateDirectory(workingDir);
+        var hostFile = System.IO.Path.Combine(workingDir, Host.HostFileName);
+        var content = planned.GetHostFile().Content;
+
+        if (tampering == "link")
+        {
+            var elsewhere = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"host-{System.Guid.NewGuid()}.tfvars");
+            System.IO.File.WriteAllText(elsewhere, content);
+            System.IO.File.CreateSymbolicLink(hostFile, elsewhere);
+        }
+        else
+        {
+            System.IO.File.WriteAllText(hostFile, content + "\nvsphere_host_name = \"other-host\"");
+        }
+
+        Planned(new TerraformResult { ExitCode = 0, Output = "" });
+
+        await Handle(run);
+
+        await _terraform.DidNotReceiveWithAnyArgs().GetPlanJson(default);
+        Assert.Equal(RunStatus.Failed, await RunStatusOf(run));
+    }
+
     private void Planned(TerraformResult result)
     {
         _terraform.Plan(default, default, default, default, default, default, default, default).ReturnsForAnyArgs(result);
