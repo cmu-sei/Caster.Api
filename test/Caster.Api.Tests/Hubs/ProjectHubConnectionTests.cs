@@ -10,7 +10,10 @@ using System.Threading.Tasks;
 using Caster.Api.Domain.Models;
 using Caster.Api.Hubs;
 using Caster.Api.Tests.Support;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.AspNetCore.SignalR.Client;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Caster.Api.Tests.Hubs;
 
@@ -19,6 +22,7 @@ namespace Caster.Api.Tests.Hubs;
 /// carries every scope in <c>Authorization:AuthorizationScope</c>), over a real SignalR connection to the
 /// in-process server at <c>/hubs/project</c>, where <c>Startup.Configure</c> maps it.
 /// </summary>
+[Collection(LiveHubConnections.Name)]
 public class ProjectHubConnectionTests(DatabaseFixture fixture, CasterAppFactory factory) : ApiTestBase(fixture, factory)
 {
     private const string HubPath = "/hubs/project";
@@ -103,7 +107,222 @@ public class ProjectHubConnectionTests(DatabaseFixture fixture, CasterAppFactory
         await AssertStatus(HttpStatusCode.Forbidden, await Client(actor).SendAsync(request, Ct));
     }
 
-    /// <summary>A connection over the shared <c>HubConnectionFor</c>, acting as <paramref name="actor"/>.</summary>
-    private HubConnection Connection(TestActor actor) =>
-        HubConnectionFor(HubPath, (TestAuthHandler.UserHeader, actor.Id.ToString()), (TestAuthHandler.NameHeader, actor.Name));
+    // ---- CRU-3182: losing access while connected ---------------------------------------------------
+
+    [Fact]
+    public async Task A_member_removed_from_the_project_leaves_its_group_is_told_and_cannot_rejoin()
+    {
+        var project = TestData.Project();
+        await Seed(project);
+        var actor = await Actor().OnProject(project, [ProjectPermission.ViewProject]).SeedAsync();
+        await using var connection = Connection(actor);
+        // As sent: the browser client reads these property names as they are.
+        var revoked = new TaskCompletionSource<System.Text.Json.JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+        connection.On<System.Text.Json.JsonElement>(ProjectHubMethods.SubscriptionsRevoked, x => revoked.TrySetResult(x));
+        await connection.StartAsync(Ct);
+        await connection.InvokeAsync(nameof(ProjectHub.JoinProject), project.Id, Ct);
+
+        await AssertStatus(HttpStatusCode.NoContent, await RootClient.DeleteAsync($"api/projects/memberships/{actor.ProjectMembership.MembershipId}", Ct));
+
+        var sent = await revoked.Task.WaitAsync(TimeSpan.FromSeconds(10), Ct);
+        Assert.Equal($$$"""[{"kind":"Project","id":"{{{project.Id}}}"}]""", sent.GetRawText());
+        await Assert.ThrowsAsync<HubException>(() => connection.InvokeAsync(nameof(ProjectHub.JoinProject), project.Id, Ct));
+    }
+
+    [Fact]
+    public async Task A_member_still_allowed_keeps_the_project_when_another_is_removed()
+    {
+        var project = TestData.Project();
+        await Seed(project);
+        var removed = await Actor().OnProject(project, [ProjectPermission.ViewProject]).SeedAsync();
+        var staying = await Actor().OnProject(project, [ProjectPermission.ViewProject]).SeedAsync();
+        await using var connection = Connection(staying);
+        var revoked = Revoked(connection);
+        await connection.StartAsync(Ct);
+        await connection.InvokeAsync(nameof(ProjectHub.JoinProject), project.Id, Ct);
+
+        await AssertStatus(HttpStatusCode.NoContent, await RootClient.DeleteAsync($"api/projects/memberships/{removed.ProjectMembership.MembershipId}", Ct));
+
+        // A connection's messages arrive in order: anything sent before this answer has arrived.
+        await connection.InvokeAsync(nameof(ProjectHub.JoinProject), project.Id, Ct);
+        Assert.False(revoked.Task.IsCompleted);
+    }
+
+    [Fact]
+    public async Task A_member_removed_from_the_project_leaves_its_presence()
+    {
+        var project = TestData.Project();
+        await Seed(project);
+        var removed = await Actor().OnProject(project, [ProjectPermission.ViewProject]).SeedAsync();
+        var staying = await Actor().OnProject(project, [ProjectPermission.ViewProject]).SeedAsync();
+        await using var watcher = Connection(staying);
+        // Only an update newer than the state with both of them counts: the watcher's own join was alone too.
+        var after = long.MaxValue;
+        var alone = new TaskCompletionSource<PresenceState>(TaskCreationOptions.RunContinuationsAsynchronously);
+        watcher.On<PresenceState>(ProjectHubMethods.PresenceChanged, x =>
+        {
+            if (x.Version > System.Threading.Interlocked.Read(ref after))
+                alone.TrySetResult(x);
+        });
+        await using var leaving = Connection(removed);
+        await watcher.StartAsync(Ct);
+        await leaving.StartAsync(Ct);
+        await watcher.InvokeAsync<PresenceState>(nameof(ProjectHub.JoinProject), project.Id, Ct);
+        var both = await leaving.InvokeAsync<PresenceState>(nameof(ProjectHub.JoinProject), project.Id, Ct);
+        Assert.Equal(2, both.Users.Count);
+        System.Threading.Interlocked.Exchange(ref after, both.Version);
+
+        await AssertStatus(HttpStatusCode.NoContent, await RootClient.DeleteAsync($"api/projects/memberships/{removed.ProjectMembership.MembershipId}", Ct));
+
+        var state = await alone.Task.WaitAsync(TimeSpan.FromSeconds(10), Ct);
+        Assert.Equal([staying.Id], state.Users.Select(x => x.Id));
+    }
+
+    /// <summary>
+    /// SignalR ends a connection's <c>ConnectionAborted</c> when it closes, which is what forgets it in
+    /// <see cref="ProjectHubConnections"/> even when the hub's own disconnect can't run.
+    /// </summary>
+    [Fact]
+    public async Task A_closed_connection_is_forgotten()
+    {
+        var project = TestData.Project();
+        await Seed(project);
+        var actor = await Actor().OnProject(project, [ProjectPermission.ViewProject]).SeedAsync();
+        var connections = Factory.Services.GetRequiredService<ProjectHubConnections>();
+        var connection = Connection(actor);
+        await connection.StartAsync(Ct);
+        await connection.InvokeAsync(nameof(ProjectHub.JoinProject), project.Id, Ct);
+        var record = connections.All().Single(x => x.UserId == actor.Id);
+        var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var registration = record.Context.ConnectionAborted.Register(() => closed.TrySetResult());
+
+        await connection.DisposeAsync();
+
+        await closed.Task.WaitAsync(Waits.Budget, Ct);
+        await Waits.Until(() => Task.FromResult(!connections.All().Any(x => x.UserId == actor.Id)), "the closed connection to be forgotten", Ct);
+    }
+
+    /// <summary>
+    /// A connection closed for a re-check that stopped partway is one the client reconnects, with SignalR's own
+    /// automatic reconnect, and rejoins: <see cref="HubCallerContext.Abort"/> would close it for good.
+    /// </summary>
+    [Fact]
+    public async Task A_connection_dropped_for_a_re_check_reconnects()
+    {
+        var project = TestData.Project();
+        await Seed(project);
+        var actor = await Actor().OnProject(project, [ProjectPermission.ViewProject]).SeedAsync();
+        var connections = Factory.Services.GetRequiredService<ProjectHubConnections>();
+        await using var connection = Connection(actor, reconnect: true);
+        var reconnected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        connection.Reconnected += _ => { reconnected.TrySetResult(); return Task.CompletedTask; };
+        connection.Closed += _ => { closed.TrySetResult(); return Task.CompletedTask; };
+        await connection.StartAsync(Ct);
+        await connection.InvokeAsync(nameof(ProjectHub.JoinProject), project.Id, Ct);
+        var dropped = connections.All().Single(x => x.UserId == actor.Id).Context;
+
+        ProjectHubAccess.CloseForReconnect(dropped);
+
+        var first = await Task.WhenAny(reconnected.Task, closed.Task).WaitAsync(Waits.Budget, Ct);
+        Assert.True(first == reconnected.Task, "The client closed instead of reconnecting.");
+        Assert.NotEqual(dropped.ConnectionId, connection.ConnectionId);
+        await connection.InvokeAsync(nameof(ProjectHub.JoinProject), project.Id, Ct);
+    }
+
+    [Fact]
+    public async Task A_user_removed_from_the_group_holding_the_project_loses_it()
+    {
+        var project = TestData.Project();
+        await Seed(project);
+        var actor = await Actor().OnProjectThroughNewGroup(project, ProjectPermission.ViewProject).SeedAsync();
+        var groupMembership = await Db.GroupMemberships.SingleAsync(x => x.UserId == actor.Id && x.GroupId == actor.ProjectMembership.GroupId, Ct);
+        await using var connection = Connection(actor);
+        var revoked = Revoked(connection);
+        await connection.StartAsync(Ct);
+        await connection.InvokeAsync(nameof(ProjectHub.JoinProject), project.Id, Ct);
+
+        var response = await RootClient.DeleteAsync($"api/groups/memberships/{groupMembership.Id}", Ct);
+        Assert.True(response.IsSuccessStatusCode, $"{response.StatusCode}");
+
+        var lost = Assert.Single(await revoked.Task.WaitAsync(TimeSpan.FromSeconds(10), Ct));
+        Assert.Equal((HubSubscription.Project, project.Id), (lost.Kind, lost.Id));
+    }
+
+    [Fact]
+    public async Task A_running_output_stream_ends_with_an_error_when_its_reader_is_removed()
+    {
+        var project = TestData.Project();
+        var directory = TestData.Directory(project);
+        var workspace = TestData.Workspace(directory);
+        var run = TestData.Run(workspace);
+        var plan = TestData.Plan(run);
+        await Seed(project, directory, workspace, run, plan);
+        var actor = await Actor().OnProject(project, [ProjectPermission.ViewProject]).SeedAsync();
+        var outputs = Factory.Services.GetRequiredService<Caster.Api.Domain.Services.IOutputService>();
+        var output = outputs.GetOrAddOutput(plan.Id);
+        output.AddLine("Initializing");
+
+        try
+        {
+            await using var connection = Connection(actor);
+            await connection.StartAsync(Ct);
+            await using var stream = connection.StreamAsync<string>(nameof(ProjectHub.GetPlanOutput), plan.Id, Ct).GetAsyncEnumerator(Ct);
+            Assert.True(await stream.MoveNextAsync());
+            Assert.Contains("Initializing", stream.Current);
+
+            await AssertStatus(HttpStatusCode.NoContent, await RootClient.DeleteAsync($"api/projects/memberships/{actor.ProjectMembership.MembershipId}", Ct));
+            output.AddLine("secret plan line");
+
+            var error = await Assert.ThrowsAsync<HubException>(async () =>
+            {
+                while (await stream.MoveNextAsync())
+                    Assert.DoesNotContain("secret plan line", stream.Current);
+            });
+            Assert.Contains("no longer have access", error.Message);
+        }
+        finally
+        {
+            outputs.RemoveOutput(plan.Id);
+        }
+    }
+
+    [Fact]
+    public async Task A_member_removed_while_connected_cannot_join_another_of_the_projects_groups()
+    {
+        var project = TestData.Project();
+        var directory = TestData.Directory(project);
+        var workspace = TestData.Workspace(directory);
+        await Seed(project, directory, workspace);
+        var actor = await Actor().OnProject(project, [ProjectPermission.ViewProject]).SeedAsync();
+        await using var connection = Connection(actor);
+        await connection.StartAsync(Ct);
+        // The connection's claims are from when it connected, and it has joined nothing to re-check.
+        await connection.InvokeAsync(nameof(ProjectHub.JoinWorkspace), workspace.Id, Ct);
+        await connection.InvokeAsync(nameof(ProjectHub.LeaveWorkspace), workspace.Id, Ct);
+
+        await AssertStatus(HttpStatusCode.NoContent, await RootClient.DeleteAsync($"api/projects/memberships/{actor.ProjectMembership.MembershipId}", Ct));
+
+        await Assert.ThrowsAsync<HubException>(() => connection.InvokeAsync(nameof(ProjectHub.JoinWorkspace), workspace.Id, Ct));
+    }
+
+    private static TaskCompletionSource<HubSubscription[]> Revoked(HubConnection connection)
+    {
+        var revoked = new TaskCompletionSource<HubSubscription[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        connection.On<HubSubscription[]>(ProjectHubMethods.SubscriptionsRevoked, x => revoked.TrySetResult(x));
+        return revoked;
+    }
+
+    /// <summary>
+    /// A connection over the shared <c>HubConnectionFor</c>, acting as <paramref name="actor"/>; with
+    /// <paramref name="reconnect"/>, one that reconnects by itself, as the UI's does.
+    /// </summary>
+    private HubConnection Connection(TestActor actor, bool reconnect = false)
+    {
+        (string, string)[] headers = [(TestAuthHandler.UserHeader, actor.Id.ToString()), (TestAuthHandler.NameHeader, actor.Name)];
+
+        return reconnect
+            ? HubConnectionFor(HubPath, builder => builder.WithAutomaticReconnect([TimeSpan.Zero, TimeSpan.FromMilliseconds(200)]), headers)
+            : HubConnectionFor(HubPath, headers);
+    }
 }

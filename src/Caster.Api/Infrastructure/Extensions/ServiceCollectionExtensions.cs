@@ -270,6 +270,14 @@ namespace Caster.Api.Infrastructure.Extensions
         {
             if (terraformOptions.KubernetesJobs.Enabled)
             {
+                // Refuse to start rather than run jobs that would see every workspace's files.
+                var volumeErrors = KubernetesJobVolumes.Validate(terraformOptions.KubernetesJobs, terraformOptions.PluginDirectory);
+                if (volumeErrors.Count > 0)
+                {
+                    throw new InvalidOperationException(
+                        "The Kubernetes job volume settings are invalid: " + string.Join(" ", volumeErrors));
+                }
+
                 services.AddScoped<ITerraformService, KubernetesTerraformService>();
                 KubernetesClientConfiguration config;
 

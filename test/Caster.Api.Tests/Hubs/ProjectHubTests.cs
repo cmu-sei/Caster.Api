@@ -487,14 +487,26 @@ public class ProjectHubTests(DatabaseFixture fixture) : DatabaseTestBase(fixture
     {
         ClaimsPrincipal user = principal.Build();
         var harness = new HubHarness(principal.UserId, user);
-        var hub = harness.Attach(new ProjectHub(
-            new OutputService(),
-            Db,
+        var presence = new ProjectPresenceTracker();
+        var connections = new ProjectHubConnections();
+        connections.Add(harness.Context);
+        var access = new ProjectHubAccess(
+            connections,
+            new ConnectionPrincipal(),
             AuthorizationHarness.CreateCasterAuthorizationService(Db, user),
-            new ProjectPresenceTracker(),
-            NullLogger<ProjectHub>.Instance));
+            Substitute.For<HubLifetimeManager<ProjectHub>>(),
+            presence,
+            new Caster.Api.Infrastructure.Options.ClaimsTransformationOptions(),
+            NullLogger<ProjectHubAccess>.Instance);
+        var hub = harness.Attach(new ProjectHub(new OutputService(), Db, access, connections, presence, NullLogger<ProjectHub>.Instance));
 
         return (hub, harness);
+    }
+
+    /// <summary>The harness's principal as it is: these tests give each caller fixed permissions.</summary>
+    private sealed class ConnectionPrincipal : IHubPrincipalRefresher
+    {
+        public Task<ClaimsPrincipal> RefreshAsync(HubCallerContext context, bool bypassCache) => Task.FromResult(context.User);
     }
 
     private static async Task<List<string>> Collect(IAsyncEnumerable<string> stream)

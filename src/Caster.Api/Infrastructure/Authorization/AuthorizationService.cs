@@ -35,6 +35,31 @@ public interface ICasterAuthorizationService
         GroupPermission[] requiredGroupPermissions,
         CancellationToken cancellationToken) where T : IEntity;
 
+    /// <summary>
+    /// <see cref="Authorize(SystemPermission[], CancellationToken)"/> for <paramref name="user"/>
+    /// rather than the current request's caller: a hub connection's, re-checked when its permissions change.
+    /// </summary>
+    Task<bool> Authorize(
+        ClaimsPrincipal user,
+        SystemPermission[] requiredSystemPermissions,
+        CancellationToken cancellationToken);
+
+    /// <inheritdoc cref="Authorize(ClaimsPrincipal, SystemPermission[], CancellationToken)"/>
+    Task<bool> Authorize<T>(
+        ClaimsPrincipal user,
+        Guid? resourceId,
+        SystemPermission[] requiredSystemPermissions,
+        ProjectPermission[] requiredProjectPermissions,
+        CancellationToken cancellationToken) where T : IEntity;
+
+    /// <inheritdoc cref="Authorize(ClaimsPrincipal, SystemPermission[], CancellationToken)"/>
+    Task<bool> Authorize<T>(
+        ClaimsPrincipal user,
+        Guid? resourceId,
+        SystemPermission[] requiredSystemPermissions,
+        GroupPermission[] requiredGroupPermissions,
+        CancellationToken cancellationToken) where T : IEntity;
+
     IEnumerable<Guid> GetAuthorizedProjectIds();
     IEnumerable<SystemPermission> GetSystemPermissions();
     IEnumerable<ProjectPermissionsClaim> GetProjectPermissions(Guid? projectId = null);
@@ -76,6 +101,28 @@ public class AuthorizationService(
     {
         return await Authorize<T>(resourceId, requiredSystemPermissions, null, requiredGroupPermissions, cancellationToken);
     }
+
+    public Task<bool> Authorize(
+        ClaimsPrincipal user,
+        SystemPermission[] requiredSystemPermissions,
+        CancellationToken cancellationToken) =>
+        Authorize<IEntity>(user, null, requiredSystemPermissions, null, null, cancellationToken);
+
+    public Task<bool> Authorize<T>(
+        ClaimsPrincipal user,
+        Guid? resourceId,
+        SystemPermission[] requiredSystemPermissions,
+        ProjectPermission[] requiredProjectPermissions,
+        CancellationToken cancellationToken) where T : IEntity =>
+        Authorize<T>(user, resourceId, requiredSystemPermissions, requiredProjectPermissions, null, cancellationToken);
+
+    public Task<bool> Authorize<T>(
+        ClaimsPrincipal user,
+        Guid? resourceId,
+        SystemPermission[] requiredSystemPermissions,
+        GroupPermission[] requiredGroupPermissions,
+        CancellationToken cancellationToken) where T : IEntity =>
+        Authorize<T>(user, resourceId, requiredSystemPermissions, null, requiredGroupPermissions, cancellationToken);
 
     public IEnumerable<Guid> GetAuthorizedProjectIds()
     {
@@ -144,7 +191,17 @@ public class AuthorizationService(
         return permissions;
     }
 
+    private Task<bool> Authorize<T>(
+        Guid? resourceId,
+        SystemPermission[] requiredSystemPermissions,
+        ProjectPermission[] requiredProjectPermissions,
+        GroupPermission[] requiredGroupPermissions,
+        CancellationToken cancellationToken) where T : IEntity =>
+        Authorize<T>(identityResolver.GetClaimsPrincipal(), resourceId, requiredSystemPermissions,
+            requiredProjectPermissions, requiredGroupPermissions, cancellationToken);
+
     private async Task<bool> Authorize<T>(
+        ClaimsPrincipal claimsPrincipal,
         Guid? resourceId,
         SystemPermission[] requiredSystemPermissions,
         ProjectPermission[] requiredProjectPermissions,
@@ -153,7 +210,6 @@ public class AuthorizationService(
     {
         ValidateScopedPermissionTypes(requiredProjectPermissions, requiredGroupPermissions);
 
-        var claimsPrincipal = identityResolver.GetClaimsPrincipal();
         var permissionRequirement = new SystemPermissionRequirement(requiredSystemPermissions);
         var permissionResult = await authService.AuthorizeAsync(claimsPrincipal, null, permissionRequirement);
 
