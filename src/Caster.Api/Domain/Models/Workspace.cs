@@ -264,8 +264,12 @@ namespace Caster.Api.Domain.Models
             var directory = new DirectoryInfo(path) { Attributes = FileAttributes.Normal };
 
             // To avoid errors if read-only files are in the directory.
-            // This seems to happen sometimes when modules are downloaded from git
-            foreach (var info in directory.GetFileSystemInfos("*", SearchOption.AllDirectories))
+            // This seems to happen sometimes when modules are downloaded from git.
+            // Links are skipped, and not followed: setting a link's attributes changes what it points to,
+            // which can be outside the directory. Delete removes a link without following it.
+            var options = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint };
+
+            foreach (var info in directory.EnumerateFileSystemInfos("*", options))
             {
                 if (info.Attributes != FileAttributes.Normal)
                 {
@@ -283,18 +287,19 @@ namespace Caster.Api.Domain.Models
 
             string state = null;
             string stateBackup = null;
-            string statePath = this.GetStatePath(workingDir, backupState: false);
-            string stateBackupPath = this.GetStatePath(workingDir, backupState: true);
+            // Read through WorkspaceFolder: the run's Terraform could have left a link in place of either.
+            string statePath = Path.GetRelativePath(workingDir, this.GetStatePath(workingDir, backupState: false));
+            string stateBackupPath = Path.GetRelativePath(workingDir, this.GetStatePath(workingDir, backupState: true));
 
-            if (System.IO.File.Exists(statePath))
+            if (WorkspaceFolder.FileExists(workingDir, statePath))
             {
-                state = await System.IO.File.ReadAllTextAsync(statePath);
+                state = await WorkspaceFolder.ReadAllTextAsync(workingDir, statePath);
             }
 
-            if (System.IO.File.Exists(stateBackupPath))
+            if (WorkspaceFolder.FileExists(workingDir, stateBackupPath))
             {
                 includeBackup = true;
-                stateBackup = await System.IO.File.ReadAllTextAsync(stateBackupPath);
+                stateBackup = await WorkspaceFolder.ReadAllTextAsync(workingDir, stateBackupPath);
             }
 
             if (!string.IsNullOrEmpty(state))

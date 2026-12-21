@@ -294,13 +294,15 @@ public class KubernetesTerraformService : BaseTerraformService
     /// </summary>
     public override async Task<TerraformResult> GetPlanJson(Workspace workspace)
     {
-        var path = Path.Combine(workspace.GetPath(_options.RootWorkingDirectory), PlanJsonScripts.FileName);
+        var workingDir = workspace.GetPath(_options.RootWorkingDirectory);
+        var path = Path.Combine(workingDir, PlanJsonScripts.FileName);
 
-        if (!System.IO.File.Exists(path))
+        // Read through WorkspaceFolder: the job could have left a link in place of the file.
+        if (!WorkspaceFolder.FileExists(workingDir, PlanJsonScripts.FileName))
         {
             var show = await Run(workspace, ["show", "-json", "plan"], null, redirectStandardError: false, shellScript: PlanJsonScripts.Show);
 
-            if (show.IsError || !System.IO.File.Exists(path))
+            if (show.IsError || !WorkspaceFolder.FileExists(workingDir, PlanJsonScripts.FileName))
             {
                 return new TerraformResult { ExitCode = show.IsError ? show.ExitCode : -1, Output = string.Empty };
             }
@@ -308,7 +310,7 @@ public class KubernetesTerraformService : BaseTerraformService
 
         try
         {
-            var json = await System.IO.File.ReadAllTextAsync(path);
+            var json = await WorkspaceFolder.ReadAllTextAsync(workingDir, PlanJsonScripts.FileName);
             var masker = await GetMasker(workspace);
 
             return new TerraformResult { ExitCode = 0, Output = masker.Apply(json) };

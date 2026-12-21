@@ -31,8 +31,8 @@ public abstract partial class BaseTerraformService : ITerraformService
     public async Task<TerraformResult> InitializeWorkspace(Workspace workspace, Action<string> outputHandler)
     {
         var result = new TerraformResult();
-        var lockFilePath = System.IO.Path.Combine(workspace.GetPath(_options.RootWorkingDirectory), Workspace.LockFileName);
-        var savedLockFileInPlace = workspace.LockFile is not null && ReadLockFile(lockFilePath) == workspace.LockFile;
+        var workingDir = workspace.GetPath(_options.RootWorkingDirectory);
+        var savedLockFileInPlace = workspace.LockFile is not null && await ReadLockFile(workingDir) == workspace.LockFile;
 
         try
         {
@@ -61,7 +61,7 @@ public abstract partial class BaseTerraformService : ITerraformService
 
         if (!result.IsError)
         {
-            workspace.LockFile = ReadLockFile(lockFilePath);
+            workspace.LockFile = await ReadLockFile(workingDir);
         }
 
         if (_options.SelectWorkspace && !result.IsError && !workspace.IsDefault)
@@ -116,8 +116,9 @@ public abstract partial class BaseTerraformService : ITerraformService
     [System.Text.RegularExpressions.GeneratedRegex(@"\x1B\[[0-9;?]*[A-Za-z]")]
     private static partial System.Text.RegularExpressions.Regex AnsiEscape();
 
-    private static string ReadLockFile(string path) =>
-        System.IO.File.Exists(path) ? System.IO.File.ReadAllText(path) : null;
+    /// <summary>The run's Terraform could have left a link in place of the lock file, so it's read through WorkspaceFolder.</summary>
+    private static Task<string> ReadLockFile(string workingDir) =>
+        WorkspaceFolder.ReadAllTextAsync(workingDir, Workspace.LockFileName);
 
     public async Task<TerraformResult> SelectWorkspace(Workspace workspace, Action<string> outputHandler)
     {
