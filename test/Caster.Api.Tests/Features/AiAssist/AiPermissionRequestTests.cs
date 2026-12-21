@@ -61,15 +61,14 @@ public class AiPermissionRequestTests(DatabaseFixture fixture, AiAppFactory fact
         Assert.NotEqual(HttpStatusCode.Forbidden, response.StatusCode);
     }
 
-    /// <summary>The seeded Content Developer role keeps drafting with AI, and no seeded role but Administrator sees costs.</summary>
+    /// <summary>No seeded role but Administrator holds UseAi or ViewAiCosts: an administrator grants them on purpose.</summary>
     [Fact]
-    public async Task Seeded_roles_hold_UseAi_and_only_Administrator_holds_ViewAiCosts()
+    public async Task Only_Administrator_of_the_seeded_roles_holds_UseAi_or_ViewAiCosts()
     {
         var roles = await Db.SystemRoles.AsNoTracking().ToListAsync(Ct);
 
-        Assert.Contains(SystemPermission.UseAi, roles.Single(r => r.Id == SystemRoleDefaults.ContentDeveloperRoleId).Permissions);
+        Assert.DoesNotContain(roles.Where(r => !r.AllPermissions), r => r.Permissions.Contains(SystemPermission.UseAi));
         Assert.DoesNotContain(roles.Where(r => !r.AllPermissions), r => r.Permissions.Contains(SystemPermission.ViewAiCosts));
-        Assert.DoesNotContain(SystemPermission.UseAi, roles.Single(r => r.Id == SystemRoleDefaults.ObserverRoleId).Permissions);
     }
 
     /// <summary>Using AI is no reason to see what it costs: calls and tokens come back, dollar figures do not.</summary>

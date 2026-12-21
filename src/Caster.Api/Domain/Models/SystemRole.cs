@@ -109,9 +109,10 @@ public class SystemRoleConfiguration : IEntityTypeConfiguration<SystemRole>
                 Name = "Content Developer",
                 AllPermissions = false,
                 Immutable = false,
+                // not UseAi: an AI call costs money and sends a directory's files to an outside model, so an
+                // administrator grants it on purpose, as with ViewAiCosts
                 Permissions = [
-                    SystemPermission.CreateProjects,
-                    SystemPermission.UseAi
+                    SystemPermission.CreateProjects
                 ],
                 Description = "Can create and manage their own Projects."
             },

@@ -33,7 +33,7 @@ public class UserClaimsServiceTests(DatabaseFixture fixture) : DatabaseTestBase(
 
         var principal = await Service(new() { UseRolesFromIdP = true, RolesClaimPath = "realm_access.roles" }).AddUserClaims(token, update: false);
 
-        Assert.Equal(["CreateProjects", "UseAi"], Permissions(principal));
+        Assert.Equal(["CreateProjects"], Permissions(principal));
     }
 
     [Fact]
@@ -96,7 +96,7 @@ public class UserClaimsServiceTests(DatabaseFixture fixture) : DatabaseTestBase(
         var refreshed = await Service(options, cache).RefreshClaims(user.Id);
 
         Assert.Empty(Permissions(cached));
-        Assert.Equal(["CreateProjects", "UseAi"], Permissions(refreshed));
+        Assert.Equal(["CreateProjects"], Permissions(refreshed));
     }
 
     [Fact]
