@@ -21,7 +21,8 @@ using Microsoft.EntityFrameworkCore;
 namespace Caster.Api.Features.AiAssist;
 
 /// <summary>A workspace of the Directory as Ask AI shows it: its version, its own files and its latest run</summary>
-public record AiAssistWorkspace(Guid Id, string Name, string TerraformVersion, List<AiContextFile> Files, AiAssistRun LastRun, AiAssistRun LastFailedRun = null);
+/// <param name="Omitted">With every workspace shown, its files and run output did not fit the budget, so only its name and version are.</param>
+public record AiAssistWorkspace(Guid Id, string Name, string TerraformVersion, List<AiContextFile> Files, AiAssistRun LastRun, AiAssistRun LastFailedRun = null, bool Omitted = false);
 
 /// <summary>A workspace's latest run, with the plan and apply output when it failed</summary>
 public record AiAssistRun(RunStatus Status, bool IsDestroy, DateTime CreatedAt, PlanStatus? PlanStatus, string PlanOutput, ApplyStatus? ApplyStatus, string ApplyOutput)
@@ -91,59 +92,29 @@ public class AiAssistState
             .ToListAsync(ct);
         if (workspaceId.HasValue && workspaces.All(w => w.Id != workspaceId.Value))
             throw new ConflictException("The workspace must belong to this directory.");
+        // the workspace the planner works in is the only one shown, so another's values stay out of the prompt and out of
+        // reach of a proposal; with none chosen, every workspace is, for comparisons and coordinated changes
+        if (workspaceId.HasValue)
+            workspaces = workspaces.Where(w => w.Id == workspaceId.Value).ToList();
+        var ids = workspaces.Select(w => w.Id).ToList();
 
         var workspaceFiles = await db.Files
             .AsNoTracking()
-            .Where(f => f.DirectoryId == directoryId && f.WorkspaceId != null)
+            .Where(f => f.WorkspaceId != null && ids.Contains(f.WorkspaceId.Value))
             .Select(f => new { f.WorkspaceId, File = new AiContextFile(f.Id, f.Name, f.Content, f.Workspace.Name, false) })
             .ToListAsync(ct);
         // a workspace's own file can be changed when a person made it and it holds no credential
         workspaceFiles = workspaceFiles.Select(f => new { f.WorkspaceId, File = f.File with { Editable = WorkspaceFileLock(f.File) == null } }).ToList();
 
-        var shown = new List<AiAssistWorkspace>();
-        foreach (var workspace in workspaces)
-        {
-            // the run output of the workspace the planner works in, or of every workspace when none is chosen
-            AiAssistRun lastRun = null;
-            AiAssistRun lastFailedRun = null;
-            if (!workspaceId.HasValue || workspace.Id == workspaceId.Value)
-            {
-                var run = await db.Runs
-                    .AsNoTracking()
-                    .Include(r => r.Plan)
-                    .Include(r => r.Apply)
-                    .Where(r => r.WorkspaceId == workspace.Id)
-                    .OrderByDescending(r => r.CreatedAt)
-                    .FirstOrDefaultAsync(ct);
-                if (run != null)
-                {
-                    lastRun = new AiAssistRun(run.Status, run.IsDestroy, run.CreatedAt, run.Plan?.Status, run.Plan?.Output, run.Apply?.Status, run.Apply?.Output);
-                    if (!lastRun.Failed)
-                    {
-                        lastRun = lastRun with { PlanOutput = null, ApplyOutput = null };
-                        // a plan that succeeded does not undo an apply that failed: show the latest failed apply no later apply has resolved (a failed plan is fixed by the next good plan)
-                        var lastApplied = await db.Runs.AsNoTracking()
-                            .Where(r => r.WorkspaceId == workspace.Id && r.Status == RunStatus.Applied)
-                            .MaxAsync(r => (DateTime?)r.CreatedAt, ct);
-                        var failed = await db.Runs
-                            .AsNoTracking()
-                            .Include(r => r.Plan)
-                            .Include(r => r.Apply)
-                            .Where(r => r.WorkspaceId == workspace.Id && r.Id != run.Id
-                                && (lastApplied == null || r.CreatedAt > lastApplied)
-                                && (r.Apply.Status == ApplyStatus.Failed || r.Apply.Status == ApplyStatus.Failed_StateError
-                                    // an apply interrupted by a restart leaves the run failed and its apply unfinished
-                                    || (r.Apply != null && (r.Status == RunStatus.Failed || r.Status == RunStatus.Failed_StateError))))
-                            .OrderByDescending(r => r.CreatedAt)
-                            .FirstOrDefaultAsync(ct);
-                        if (failed != null)
-                            lastFailedRun = new AiAssistRun(failed.Status, failed.IsDestroy, failed.CreatedAt, failed.Plan?.Status, failed.Plan?.Output, failed.Apply?.Status, failed.Apply?.Output);
-                    }
-                }
-            }
-            shown.Add(new AiAssistWorkspace(workspace.Id, workspace.Name, workspace.TerraformVersion,
-                workspaceFiles.Where(f => f.WorkspaceId == workspace.Id).Select(f => f.File).ToList(), lastRun, lastFailedRun));
-        }
+        var (latest, unresolved) = await LoadRuns(db, ids, ct);
+
+        var shown = workspaces
+            .Select(w => new AiAssistWorkspace(w.Id, w.Name, w.TerraformVersion,
+                workspaceFiles.Where(f => f.WorkspaceId == w.Id).Select(f => f.File).ToList(),
+                latest.GetValueOrDefault(w.Id), unresolved.GetValueOrDefault(w.Id)))
+            .ToList();
+        if (!workspaceId.HasValue)
+            shown = Budget(shown);
 
         var designs = await db.Designs
             .AsNoTracking()
@@ -167,6 +138,87 @@ public class AiAssistState
             DefaultVersion = terraformOptions.DefaultVersion,
             ProviderVariables = providerVariables ?? []
         };
+    }
+
+    /// <summary>
+    /// With every workspace shown, the most of their files and run output Ask AI is sent in all. Past it, a workspace is
+    /// shown by its name and version only, so it cannot be proposed a file change it was never shown.
+    /// </summary>
+    public const int MaxWorkspacesCharacters = 60_000;
+
+    private static List<AiAssistWorkspace> Budget(List<AiAssistWorkspace> workspaces)
+    {
+        static int Output(AiAssistRun run) => run == null ? 0
+            : Math.Min(Math.Max(run.ApplyOutput?.Length ?? 0, run.PlanOutput?.Length ?? 0), MaxOutputCharacters);
+        var spent = 0;
+        var kept = new List<AiAssistWorkspace>();
+        foreach (var workspace in workspaces)
+        {
+            var size = workspace.Files.Sum(f => Math.Min(f.Content?.Length ?? 0, MaxWorkspaceFileCharacters))
+                + Output(workspace.LastRun) + Output(workspace.LastFailedRun);
+            if (spent + size > MaxWorkspacesCharacters)
+            {
+                kept.Add(workspace with { Files = [], LastRun = null, LastFailedRun = null, Omitted = true });
+                continue;
+            }
+            spent += size;
+            kept.Add(workspace);
+        }
+        return kept;
+    }
+
+    /// <summary>
+    /// Each workspace's latest run, with its output only when it failed, and the latest failed apply no later apply has
+    /// resolved when the latest run did not fail (a failed plan is fixed by the next good plan). One query each, however
+    /// many workspaces.
+    /// </summary>
+    private static async Task<(Dictionary<Guid, AiAssistRun> Latest, Dictionary<Guid, AiAssistRun> Unresolved)> LoadRuns(
+        CasterContext db, List<Guid> workspaceIds, CancellationToken ct)
+    {
+        static AiAssistRun Of(Run r) => new(r.Status, r.IsDestroy, r.CreatedAt, r.Plan?.Status, r.Plan?.Output, r.Apply?.Status, r.Apply?.Output);
+
+        var latestRuns = await db.Runs
+            .AsNoTracking()
+            .Include(r => r.Plan)
+            .Include(r => r.Apply)
+            .Where(r => workspaceIds.Contains(r.WorkspaceId)
+                && !db.Runs.Any(o => o.WorkspaceId == r.WorkspaceId && o.CreatedAt > r.CreatedAt))
+            .ToListAsync(ct);
+        // two runs made in the same instant are both latest; either will do
+        latestRuns = latestRuns.GroupBy(r => r.WorkspaceId).Select(g => g.First()).ToList();
+        var latest = latestRuns.ToDictionary(r => r.WorkspaceId, r =>
+        {
+            var run = Of(r);
+            return run.Failed ? run : run with { PlanOutput = null, ApplyOutput = null };
+        });
+
+        // the workspaces whose latest run did not fail, which may still have an earlier failed apply nothing has fixed
+        var settled = latestRuns.Where(r => !latest[r.WorkspaceId].Failed).ToDictionary(r => r.WorkspaceId, r => r.Id);
+        if (settled.Count == 0)
+            return (latest, []);
+        var settledIds = settled.Keys.ToList();
+        var candidates = await db.Runs
+            .AsNoTracking()
+            .Where(r => settledIds.Contains(r.WorkspaceId)
+                && !db.Runs.Any(a => a.WorkspaceId == r.WorkspaceId && a.Status == RunStatus.Applied && a.CreatedAt >= r.CreatedAt)
+                && (r.Apply.Status == ApplyStatus.Failed || r.Apply.Status == ApplyStatus.Failed_StateError
+                    // an apply interrupted by a restart leaves the run failed and its apply unfinished
+                    || (r.Apply != null && (r.Status == RunStatus.Failed || r.Status == RunStatus.Failed_StateError))))
+            .Select(r => new { r.Id, r.WorkspaceId, r.CreatedAt })
+            .ToListAsync(ct);
+        var chosen = candidates
+            .Where(c => c.Id != settled[c.WorkspaceId])
+            .GroupBy(c => c.WorkspaceId)
+            .Select(g => g.OrderByDescending(c => c.CreatedAt).First().Id)
+            .ToList();
+        var unresolved = chosen.Count == 0 ? [] : (await db.Runs
+            .AsNoTracking()
+            .Include(r => r.Plan)
+            .Include(r => r.Apply)
+            .Where(r => chosen.Contains(r.Id))
+            .ToListAsync(ct))
+            .ToDictionary(r => r.WorkspaceId, Of);
+        return (latest, unresolved);
     }
 
     /// <summary>Most of a workspace's own file Ask AI is shown, and so the most it can replace.</summary>
@@ -317,6 +369,11 @@ did not ask about a failure.
                     ? $"  === {file.Name} (editable, this workspace's own file) ==="
                     : $"  === {file.Name} (read-only, this workspace's own file: {lockedFor}) ===");
                 sb.AppendLine(Indent(AiAssistState.Shorten(AiTerraformDraftBuilder.ForModel(file.Content) ?? "", AiAssistState.MaxWorkspaceFileCharacters)));
+            }
+            if (workspace.Omitted)
+            {
+                sb.AppendLine("  Its files and runs are left out: every workspace's would not fit in one request. Choose this workspace to ask about it.");
+                continue;
             }
             if (workspace.LastRun is AiAssistRun run)
             {

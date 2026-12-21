@@ -425,6 +425,73 @@ public class AiAssistRequestTests(DatabaseFixture fixture, AiAppFactory factory)
           {"op":"workspace.file.edit","workspace":"dev","file":"variables.auto.tfvars","content":"workstations = 4\n"}]}
         """;
 
+    /// <summary>
+    /// Choosing a workspace shows the Directory's files and that workspace's own files, version and runs, and nothing of
+    /// another workspace's: Team B's values stay out of the prompt, and no change to them can be proposed.
+    /// </summary>
+    [Fact]
+    public async Task Ask_in_one_workspace_shows_and_offers_only_that_workspace()
+    {
+        var (project, directory, dev, _, _) = await SeedWorkspaceFiles();
+        var other = TestData.Workspace(directory, "team-b");
+        var otherValues = TestData.File(directory, "variables.auto.tfvars", "team_b_secret_word = \"heron\"\n");
+        otherValues.Workspace = other;
+        var otherRun = TestData.Run(other, RunStatus.Failed);
+        await Seed(other, otherValues, otherRun, TestData.Plan(otherRun, PlanStatus.Failed, "Error: team-b plan failure"));
+        var actor = await Actor().WithSystemPermissions(SystemPermission.UseAI).OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
+        Ai.Model.Answers(directory.Id, """
+            {"reply":"r","cause":"none","changes":[
+              {"op":"workspace.file.edit","workspace":"team-b","file":"variables.auto.tfvars","content":"team_b_secret_word = \"gull\"\n"},
+              {"op":"workspace.file.edit","workspace":"dev","file":"variables.auto.tfvars","content":"workstations = 4\n"}]}
+            """);
+
+        var result = await ReadAsync<AiAssistResult>(await Client(actor).PostAsJsonAsync($"api/directories/{directory.Id}/ai-assist", new { prompt = "raise it", workspaceId = dev.Id }, Ct));
+
+        var call = Assert.Single(Ai.Model.Calls, c => c.DirectoryId == directory.Id);
+        Assert.Contains("workstations = 2", call.Prompt);
+        Assert.Contains("=== main.tf (editable, this directory) ===", call.Prompt);
+        Assert.DoesNotContain("team_b_secret_word", call.Prompt);
+        Assert.DoesNotContain("team-b", call.Prompt);
+        Assert.DoesNotContain("team-b", call.Schema.ToJsonString());
+        Assert.Equal(["Edit variables.auto.tfvars in dev"], result.Changes.Select(c => c.Label));
+    }
+
+    /// <summary>
+    /// With every workspace shown, their files and runs share one budget; a workspace past it is listed by name and
+    /// version only, and no change to a file of it can be proposed, since the model never saw the file.
+    /// </summary>
+    [Fact]
+    public async Task Ask_in_every_workspace_leaves_out_what_does_not_fit_the_budget()
+    {
+        var (project, _, directory, _, _) = await SeedDirectory();
+        var count = AiAssistState.MaxWorkspacesCharacters / AiAssistState.MaxWorkspaceFileCharacters + 1;
+        var big = "# " + new string('x', AiAssistState.MaxWorkspaceFileCharacters) + "\n";
+        var seeded = new System.Collections.Generic.List<object>();
+        for (var i = 0; i < count; i++)
+        {
+            var workspace = TestData.Workspace(directory, $"team-{i:D2}");
+            var values = TestData.File(directory, "variables.auto.tfvars", big);
+            values.Workspace = workspace;
+            seeded.Add(workspace);
+            seeded.Add(values);
+        }
+        await Seed(seeded.ToArray());
+        var last = $"team-{count - 1:D2}";
+        var actor = await Actor().WithSystemPermissions(SystemPermission.UseAI).OnProject(project, [ProjectPermission.ViewProject, ProjectPermission.EditProject]).SeedAsync();
+        Ai.Model.Answers(directory.Id, $$"""
+            {"reply":"r","cause":"none","changes":[
+              {"op":"workspace.file.edit","workspace":"{{last}}","file":"variables.auto.tfvars","content":"# changed\n"}]}
+            """);
+
+        var result = await Ask(actor, directory, "compare the teams");
+
+        var call = Assert.Single(Ai.Model.Calls, c => c.DirectoryId == directory.Id);
+        Assert.Contains($"- {last}: Terraform version", call.Prompt);
+        Assert.Contains("Its files and runs are left out", call.Prompt);
+        Assert.True(call.Prompt.Length < AiAssistState.MaxWorkspacesCharacters + 20_000, $"{call.Prompt.Length} characters");
+        Assert.Empty(result.Changes);
+    }
+
     /// <summary>A workspace's values file is replaced through the file requests, as a person's save is, and is not left locked.</summary>
     [Fact]
     public async Task Apply_replaces_a_workspace_file_the_planner_kept()
