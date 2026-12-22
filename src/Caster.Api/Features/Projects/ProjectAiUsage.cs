@@ -24,7 +24,7 @@ public class AiUsageTotals
 
     /// <summary>
     /// The estimated cost in millionths of a US dollar (1,000,000 is $1), at the Ai:Prices in effect
-    /// when each call was made, of the calls whose models had a price then; null when none had. A whole number, so no rounding is left to the client.
+    /// when each call was made, of the calls recorded with a cost; null when none was. A whole number, so no rounding is left to the client.
     /// </summary>
     public long? EstimatedCostMicros { get; set; }
 }
@@ -34,7 +34,7 @@ public class ProjectAiUsage : AiUsageTotals
 {
     public Guid ProjectId { get; set; }
 
-    /// <summary>Models with calls recorded without a cost, which the estimate leaves out: the model had no configured price then, or one too large to be right</summary>
+    /// <summary>Models with calls recorded without a cost, which the estimate leaves out: the model had no configured price then, or one that cannot be right, or the call was made before costs were recorded</summary>
     public List<string> Unpriced { get; set; } = [];
 
     public DateTime? FirstCall { get; set; }

@@ -83,14 +83,15 @@ public class AiUsagePricingTests
         Assert.Equal(1868, AiPricing.CostMicros(prices, new AiUsage { Model = "m", InputTokens = 10, OutputTokens = 100, CacheReadTokens = 1001, CacheWriteTokens = 10 }));
     }
 
-    /// <summary>A cost a long can hold, but that would overflow the total of a few such calls, is refused as a mistyped price.</summary>
+    /// <summary>A cost over $1,000,000, which could overflow a total, or under zero is refused as a mistyped price.</summary>
     [Fact]
     public void CostMicros_refuses_a_cost_no_call_can_have()
     {
-        var prices = new Dictionary<string, AiPrice> { ["m"] = new() { InputPerMillion = 1_000_000_000 }, ["typo"] = new() { InputPerMillion = 5_000_000_000_000_000 } };
+        var prices = new Dictionary<string, AiPrice> { ["m"] = new() { InputPerMillion = 1_000_000_000 }, ["over"] = new() { InputPerMillion = 1_000_000_000.001m }, ["negative"] = new() { InputPerMillion = -2 } };
 
-        Assert.Equal(AiPricing.MaxCostMicros, AiPricing.CostMicros(prices, new AiUsage { Model = "m", InputTokens = 1000 }));
-        Assert.Throws<OverflowException>(() => AiPricing.CostMicros(prices, new AiUsage { Model = "typo", InputTokens = 1000 }));
+        Assert.Equal(1_000_000_000_000, AiPricing.CostMicros(prices, new AiUsage { Model = "m", InputTokens = 1000 }));
+        Assert.Throws<OverflowException>(() => AiPricing.CostMicros(prices, new AiUsage { Model = "over", InputTokens = 1000 }));
+        Assert.Throws<OverflowException>(() => AiPricing.CostMicros(prices, new AiUsage { Model = "negative", InputTokens = 1000 }));
     }
 
     /// <summary>A model priced at zero is free; one with no price has no cost to know.</summary>
