@@ -30,6 +30,14 @@ namespace Caster.Api.Domain.Models
 
         public string StateBackup { get; set; }
 
+        /// <summary>
+        /// The <c>.terraform.lock.hcl</c> the last successful init wrote, written back before the
+        /// next run like state. With it, Terraform checks providers taken from the shared plugin
+        /// cache against the checksums recorded when they were first installed. Null when init
+        /// wrote none (Terraform before 0.14).
+        /// </summary>
+        public string LockFile { get; set; }
+
         public DateTime? LastSynced { get; set; }
 
         public string[] SyncErrors { get; set; }
@@ -76,6 +84,7 @@ namespace Caster.Api.Domain.Models
         }
 
         private const string StateFileName = "terraform.tfstate";
+        public const string LockFileName = ".terraform.lock.hcl";
         private const string StateFileBackupName = "terraform.tfstate.backup";
         private const string StateFileDirectory = "terraform.tfstate.d";
 
@@ -156,6 +165,8 @@ namespace Caster.Api.Domain.Models
             System.IO.Directory.CreateDirectory(workingDir);
 
             // Write Files
+            var hasOwnLockFile = false;
+
             foreach (File file in files)
             {
                 var filePath = GetContainedPath(workingDir, file.Name);
@@ -163,6 +174,19 @@ namespace Caster.Api.Domain.Models
                 {
                     await writer.WriteLineAsync(file.Content);
                 }
+
+                hasOwnLockFile |= file.Name == LockFileName;
+            }
+
+            // A lock file among the workspace's files is the authors' own and wins. Otherwise
+            // the one saved by the last init is written back as it was.
+            if (hasOwnLockFile)
+            {
+                this.LockFile = null;
+            }
+            else if (this.LockFile is not null)
+            {
+                await System.IO.File.WriteAllTextAsync(GetContainedPath(workingDir, LockFileName), this.LockFile);
             }
 
             // Write State files
@@ -240,8 +264,12 @@ namespace Caster.Api.Domain.Models
             var directory = new DirectoryInfo(path) { Attributes = FileAttributes.Normal };
 
             // To avoid errors if read-only files are in the directory.
-            // This seems to happen sometimes when modules are downloaded from git
-            foreach (var info in directory.GetFileSystemInfos("*", SearchOption.AllDirectories))
+            // This seems to happen sometimes when modules are downloaded from git.
+            // Links are skipped, and not followed: setting a link's attributes changes what it points to,
+            // which can be outside the directory. Delete removes a link without following it.
+            var options = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint };
+
+            foreach (var info in directory.EnumerateFileSystemInfos("*", options))
             {
                 if (info.Attributes != FileAttributes.Normal)
                 {
@@ -259,18 +287,19 @@ namespace Caster.Api.Domain.Models
 
             string state = null;
             string stateBackup = null;
-            string statePath = this.GetStatePath(workingDir, backupState: false);
-            string stateBackupPath = this.GetStatePath(workingDir, backupState: true);
+            // Read through WorkspaceFolder: the run's Terraform could have left a link in place of either.
+            string statePath = Path.GetRelativePath(workingDir, this.GetStatePath(workingDir, backupState: false));
+            string stateBackupPath = Path.GetRelativePath(workingDir, this.GetStatePath(workingDir, backupState: true));
 
-            if (System.IO.File.Exists(statePath))
+            if (WorkspaceFolder.FileExists(workingDir, statePath))
             {
-                state = await System.IO.File.ReadAllTextAsync(statePath);
+                state = await WorkspaceFolder.ReadAllTextAsync(workingDir, statePath);
             }
 
-            if (System.IO.File.Exists(stateBackupPath))
+            if (WorkspaceFolder.FileExists(workingDir, stateBackupPath))
             {
                 includeBackup = true;
-                stateBackup = await System.IO.File.ReadAllTextAsync(stateBackupPath);
+                stateBackup = await WorkspaceFolder.ReadAllTextAsync(workingDir, stateBackupPath);
             }
 
             if (!string.IsNullOrEmpty(state))

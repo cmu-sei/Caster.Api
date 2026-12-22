@@ -586,6 +586,10 @@ namespace Caster.Api.Data.Migrations
                         .HasColumnType("text")
                         .HasColumnName("description");
 
+                    b.Property<DateTime?>("MissingSince")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("missing_since");
+
                     b.Property<string>("Name")
                         .HasColumnType("text")
                         .HasColumnName("name");
@@ -594,7 +598,13 @@ namespace Caster.Api.Data.Migrations
                         .HasColumnType("text")
                         .HasColumnName("path");
 
+                    b.Property<string>("SourceName")
+                        .HasColumnType("text")
+                        .HasColumnName("source_name");
+
                     b.HasKey("Id");
+
+                    b.HasIndex("SourceName");
 
                     b.ToTable("modules");
                 });
@@ -1307,6 +1317,10 @@ namespace Caster.Api.Data.Migrations
                     b.Property<DateTime?>("LastSynced")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("last_synced");
+
+                    b.Property<string>("LockFile")
+                        .HasColumnType("text")
+                        .HasColumnName("lock_file");
 
                     b.Property<string>("Name")
                         .HasColumnType("text")
