@@ -25,26 +25,37 @@ public class ProjectHub : Hub
 {
     private readonly IOutputService _outputService;
     private readonly CasterContext _db;
-    private readonly ICasterAuthorizationService _authorizationService;
+    private readonly ProjectHubAccess _access;
+    private readonly ProjectHubConnections _connections;
     private readonly IProjectPresenceTracker _presence;
     private readonly ILogger<ProjectHub> _logger;
 
     public ProjectHub(
         IOutputService outputService,
         CasterContext db,
-        ICasterAuthorizationService authorizationService,
+        ProjectHubAccess access,
+        ProjectHubConnections connections,
         IProjectPresenceTracker presence,
         ILogger<ProjectHub> logger)
     {
         _outputService = outputService;
         _db = db;
-        _authorizationService = authorizationService;
+        _access = access;
+        _connections = connections;
         _presence = presence;
         _logger = logger;
     }
 
+    public override async Task OnConnectedAsync()
+    {
+        _connections.Add(Context);
+        await base.OnConnectedAsync();
+    }
+
     public override async Task OnDisconnectedAsync(Exception exception)
     {
+        _connections.Remove(Context.ConnectionId);
+
         // Forget the connection first, so that a send that fails can't leave it listed.
         foreach (var change in _presence.LeaveAll(Context.ConnectionId).Where(x => x.Changed))
         {
@@ -53,6 +64,23 @@ public class ProjectHub : Hub
 
         await base.OnDisconnectedAsync(exception);
     }
+
+    // Each check is kept with the subscription and run again when the user's permissions change.
+
+    private static HubAccessCheck ProjectCheck<T>(Guid id, SystemPermission[] system, ProjectPermission[] project) where T : IEntity =>
+        (authorization, user, ct) => authorization.Authorize<T>(user, id, system, project, ct);
+
+    private static HubAccessCheck SystemCheck(params SystemPermission[] system) =>
+        (authorization, user, ct) => authorization.Authorize(user, system, ct);
+
+    private Task Join(string group, HubSubscription subscription, HubAccessCheck check, Guid? projectId = null) =>
+        _access.JoinAsync(Context, Groups, group, subscription, check, projectId);
+
+    // The project a subscription belongs to, so a change to who may see that project re-checks it.
+
+    private Task<Guid?> ProjectOf(IQueryable<Guid?> projectIds) => projectIds.FirstOrDefaultAsync(Context.ConnectionAborted);
+
+    private Task Leave(string group) => _access.LeaveAsync(Context, Groups, group);
 
     /// <summary>
     /// Adds the connection to the project's group and to the project's presence, telling the group who is
@@ -64,25 +92,25 @@ public class ProjectHub : Hub
     /// </returns>
     public async Task<PresenceState> JoinProject(Guid projectId)
     {
-        if (!await _authorizationService.Authorize<Project>(projectId, [SystemPermission.ViewProjects], [ProjectPermission.ViewProject], Context.ConnectionAborted))
-            throw new ForbiddenException();
+        PresenceChange change = null;
 
-        await Groups.AddToGroupAsync(Context.ConnectionId, projectId.ToString());
-
-        var user = await GetPresentUser();
-        var change = _presence.Join(projectId, Context.ConnectionId, user);
+        // Joined under the connection's lock with the group, so a re-check of the user's access that
+        // takes the project away also takes them out of its presence.
+        await _access.JoinAsync(Context, Groups, projectId.ToString(), new(HubSubscription.Project, projectId),
+            ProjectCheck<Project>(projectId, [SystemPermission.ViewProjects], [ProjectPermission.ViewProject]), projectId,
+            async () => change = _presence.Join(projectId, Context.ConnectionId, await GetPresentUser()));
 
         // The connection can have closed while this was waiting. Its disconnect has then already looked for
         // what it had open and may have found nothing, so a join that registered it now must not leave it
         // registered.
-        if (Context.ConnectionAborted.IsCancellationRequested)
+        if (change is null || Context.ConnectionAborted.IsCancellationRequested)
         {
             var left = _presence.Leave(projectId, Context.ConnectionId);
 
             if (left is { Changed: true })
                 await TrySendPresence(left.State);
 
-            return left?.State ?? change.State;
+            return left?.State ?? change?.State ?? new PresenceState(projectId, 0, []);
         }
 
         if (change.Changed)
@@ -93,7 +121,7 @@ public class ProjectHub : Hub
 
     public async Task LeaveProject(Guid projectId)
     {
-        await Groups.RemoveFromGroupAsync(Context.ConnectionId, projectId.ToString());
+        await Leave(projectId.ToString());
 
         var change = _presence.Leave(projectId, Context.ConnectionId);
 
@@ -101,109 +129,51 @@ public class ProjectHub : Hub
             await TrySendPresence(change.State);
     }
 
-    public async Task JoinProjectAdmin(Guid projectId)
-    {
-        if (!await _authorizationService.Authorize<Project>(projectId, [SystemPermission.ViewProjects], [ProjectPermission.ManageProject], Context.ConnectionAborted))
-            throw new ForbiddenException();
+    public Task JoinProjectAdmin(Guid projectId) =>
+        Join(ProjectHubMethods.GetProjectAdminGroup(projectId), new(HubSubscription.ProjectAdmin, projectId),
+            ProjectCheck<Project>(projectId, [SystemPermission.ViewProjects], [ProjectPermission.ManageProject]), projectId);
 
-        await Groups.AddToGroupAsync(Context.ConnectionId, ProjectHubMethods.GetProjectAdminGroup(projectId));
-    }
+    public Task LeaveProjectAdmin(Guid projectId) => Leave(ProjectHubMethods.GetProjectAdminGroup(projectId));
 
-    public async Task LeaveProjectAdmin(Guid projectId)
-    {
-        await Groups.RemoveFromGroupAsync(Context.ConnectionId, ProjectHubMethods.GetProjectAdminGroup(projectId));
-    }
+    public Task JoinGroup(Guid groupId) =>
+        Join(groupId.ToString(), new(HubSubscription.Group, groupId),
+            (authorization, user, ct) => authorization.Authorize<Group>(user, groupId, [SystemPermission.ViewGroups], [GroupPermission.ManageMembership], ct));
 
-    public async Task JoinGroup(Guid groupId)
-    {
-        if (!await _authorizationService.Authorize<Group>(groupId, [SystemPermission.ViewGroups], [GroupPermission.ManageMembership], Context.ConnectionAborted))
-            throw new ForbiddenException();
+    public Task LeaveGroup(Guid groupId) => Leave(groupId.ToString());
 
-        await Groups.AddToGroupAsync(Context.ConnectionId, groupId.ToString());
-    }
+    public async Task JoinWorkspace(Guid workspaceId) =>
+        await Join(workspaceId.ToString(), new(HubSubscription.Workspace, workspaceId),
+            ProjectCheck<Workspace>(workspaceId, [SystemPermission.ViewProjects], [ProjectPermission.ViewProject]),
+            await ProjectOf(_db.Workspaces.Where(x => x.Id == workspaceId).Select(x => (Guid?)x.Directory.ProjectId)));
 
-    public async Task LeaveGroup(Guid groupId)
-    {
-        await Groups.RemoveFromGroupAsync(Context.ConnectionId, groupId.ToString());
-    }
+    public Task LeaveWorkspace(Guid workspaceId) => Leave(workspaceId.ToString());
 
-    public async Task JoinWorkspace(Guid workspaceId)
-    {
-        if (!await _authorizationService.Authorize<Workspace>(workspaceId, [SystemPermission.ViewProjects], [ProjectPermission.ViewProject], Context.ConnectionAborted))
-            throw new ForbiddenException();
+    public async Task JoinDesign(Guid designId) =>
+        await Join(designId.ToString(), new(HubSubscription.Design, designId),
+            ProjectCheck<Design>(designId, [SystemPermission.ViewProjects], [ProjectPermission.ViewProject]),
+            await ProjectOf(_db.Designs.Where(x => x.Id == designId).Select(x => (Guid?)x.Directory.ProjectId)));
 
-        await Groups.AddToGroupAsync(Context.ConnectionId, workspaceId.ToString());
-    }
+    public Task LeaveDesign(Guid designId) => Leave(designId.ToString());
 
-    public async Task LeaveWorkspace(Guid workspaceId)
-    {
-        await Groups.RemoveFromGroupAsync(Context.ConnectionId, workspaceId.ToString());
-    }
+    public Task JoinWorkspacesAdmin() =>
+        Join(nameof(HubGroups.WorkspacesAdmin), new(HubSubscription.WorkspacesAdmin, null), SystemCheck(SystemPermission.ViewWorkspaces));
 
-    public async Task JoinDesign(Guid designId)
-    {
-        if (!await _authorizationService.Authorize<Design>(designId, [SystemPermission.ViewProjects], [ProjectPermission.ViewProject], Context.ConnectionAborted))
-            throw new ForbiddenException();
+    public Task LeaveWorkspacesAdmin() => Leave(nameof(HubGroups.WorkspacesAdmin));
 
-        await Groups.AddToGroupAsync(Context.ConnectionId, designId.ToString());
-    }
+    public Task JoinVlansAdmin() =>
+        Join(nameof(HubGroups.VlansAdmin), new(HubSubscription.VlansAdmin, null), SystemCheck(SystemPermission.ViewVLANs));
 
-    public async Task LeaveDesign(Guid designId)
-    {
-        await Groups.RemoveFromGroupAsync(Context.ConnectionId, designId.ToString());
-    }
+    public Task LeaveVlansAdmin() => Leave(nameof(HubGroups.VlansAdmin));
 
-    public async Task JoinWorkspacesAdmin()
-    {
-        if (!await _authorizationService.Authorize([SystemPermission.ViewWorkspaces], Context.ConnectionAborted))
-            throw new ForbiddenException();
+    public Task JoinRolesAdmin() =>
+        Join(nameof(HubGroups.RolesAdmin), new(HubSubscription.RolesAdmin, null), SystemCheck(SystemPermission.ViewRoles));
 
-        await Groups.AddToGroupAsync(Context.ConnectionId, nameof(HubGroups.WorkspacesAdmin));
-    }
+    public Task LeaveRolesAdmin() => Leave(nameof(HubGroups.RolesAdmin));
 
-    public async Task LeaveWorkspacesAdmin()
-    {
-        await Groups.RemoveFromGroupAsync(Context.ConnectionId, nameof(HubGroups.WorkspacesAdmin));
-    }
+    public Task JoinEnvironmentSetsAdmin() =>
+        Join(nameof(HubGroups.EnvironmentSetsAdmin), new(HubSubscription.EnvironmentSetsAdmin, null), SystemCheck(SystemPermission.ViewEnvironmentSets));
 
-    public async Task JoinVlansAdmin()
-    {
-        if (!await _authorizationService.Authorize([SystemPermission.ViewVLANs], Context.ConnectionAborted))
-            throw new ForbiddenException();
-
-        await Groups.AddToGroupAsync(Context.ConnectionId, nameof(HubGroups.VlansAdmin));
-    }
-
-    public async Task LeaveVlansAdmin()
-    {
-        await Groups.RemoveFromGroupAsync(Context.ConnectionId, nameof(HubGroups.VlansAdmin));
-    }
-
-    public async Task JoinRolesAdmin()
-    {
-        if (!await _authorizationService.Authorize([SystemPermission.ViewRoles], Context.ConnectionAborted))
-            throw new ForbiddenException();
-
-        await Groups.AddToGroupAsync(Context.ConnectionId, nameof(HubGroups.RolesAdmin));
-    }
-
-    public async Task LeaveRolesAdmin()
-    {
-        await Groups.RemoveFromGroupAsync(Context.ConnectionId, nameof(HubGroups.RolesAdmin));
-    }
-
-    public async Task JoinEnvironmentSetsAdmin()
-    {
-        if (!await _authorizationService.Authorize([SystemPermission.ViewEnvironmentSets], Context.ConnectionAborted))
-            throw new ForbiddenException();
-
-        await Groups.AddToGroupAsync(Context.ConnectionId, nameof(HubGroups.EnvironmentSetsAdmin));
-    }
-
-    public async Task LeaveEnvironmentSetsAdmin()
-    {
-        await Groups.RemoveFromGroupAsync(Context.ConnectionId, nameof(HubGroups.EnvironmentSetsAdmin));
-    }
+    public Task LeaveEnvironmentSetsAdmin() => Leave(nameof(HubGroups.EnvironmentSetsAdmin));
 
     private Task SendPresence(PresenceState state) =>
         Clients.Group(state.ProjectId.ToString()).SendAsync(ProjectHubMethods.PresenceChanged, state);
@@ -288,7 +258,7 @@ public class ProjectHub : Hub
                 {
                     await resetEvent.WaitAsync(cancellationToken);
                 }
-                catch (TaskCanceledException)
+                catch (OperationCanceledException)
                 {
                     done = true;
                 }
@@ -321,26 +291,39 @@ public class ProjectHub : Hub
         return dbOutput;
     }
 
-    public async IAsyncEnumerable<string> GetPlanOutput(Guid id, [EnumeratorCancellation] CancellationToken cancellationToken)
-    {
-        if (!await _authorizationService.Authorize<Plan>(id, [SystemPermission.ViewProjects, SystemPermission.ViewWorkspaces], [ProjectPermission.ViewProject], Context.ConnectionAborted))
-            throw new ForbiddenException();
+    public IAsyncEnumerable<string> GetPlanOutput(Guid id, CancellationToken cancellationToken) =>
+        StreamOutput(id, OutputType.Plan, new(HubSubscription.PlanOutput, id),
+            ProjectCheck<Plan>(id, [SystemPermission.ViewProjects, SystemPermission.ViewWorkspaces], [ProjectPermission.ViewProject]),
+            cancellationToken);
 
-        await foreach (var output in this.GetOutput(id, OutputType.Plan, cancellationToken))
+    public IAsyncEnumerable<string> GetApplyOutput(Guid id, CancellationToken cancellationToken) =>
+        StreamOutput(id, OutputType.Apply, new(HubSubscription.ApplyOutput, id),
+            ProjectCheck<Apply>(id, [SystemPermission.ViewProjects, SystemPermission.ViewWorkspaces], [ProjectPermission.ViewProject]),
+            cancellationToken);
+
+    /// <summary>
+    /// A run's output while the caller may read it. A stream whose reader loses access ends with an error,
+    /// so the client doesn't take what it got for the whole output.
+    /// </summary>
+    private async IAsyncEnumerable<string> StreamOutput(Guid id, OutputType type, HubSubscription subscription, HubAccessCheck check,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        var projectId = type == OutputType.Plan
+            ? await ProjectOf(_db.Plans.Where(x => x.Id == id).Select(x => (Guid?)x.Run.Workspace.Directory.ProjectId))
+            : await ProjectOf(_db.Applies.Where(x => x.Id == id).Select(x => (Guid?)x.Run.Workspace.Directory.ProjectId));
+
+        using var stream = await _access.OpenStreamAsync(Context, subscription, check, projectId, cancellationToken);
+
+        await foreach (var output in this.GetOutput(id, type, stream.Token))
         {
+            if (stream.Revoked)
+                break;
+
             yield return output;
         }
-    }
 
-    public async IAsyncEnumerable<string> GetApplyOutput(Guid id, [EnumeratorCancellation] CancellationToken cancellationToken)
-    {
-        if (!await _authorizationService.Authorize<Apply>(id, [SystemPermission.ViewProjects, SystemPermission.ViewWorkspaces], [ProjectPermission.ViewProject], Context.ConnectionAborted))
-            throw new ForbiddenException();
-
-        await foreach (var output in this.GetOutput(id, OutputType.Apply, cancellationToken))
-        {
-            yield return output;
-        }
+        if (stream.Revoked)
+            throw new HubException("You no longer have access to this output.");
     }
 
     #endregion
@@ -365,6 +348,12 @@ public static class ProjectHubMethods
     public const string ProjectMembershipDeleted = nameof(ProjectMembershipDeleted);
 
     public const string PresenceChanged = nameof(PresenceChanged);
+
+    /// <summary>
+    /// Sent to a connection that lost subscriptions because its user's permissions changed, with the
+    /// <see cref="HubSubscription"/>s it lost. It has left their groups; rejoining them is refused.
+    /// </summary>
+    public const string SubscriptionsRevoked = nameof(SubscriptionsRevoked);
 
     private const string GroupSeparator = "-";
 

@@ -16,6 +16,8 @@ Access to features of Caster are governed by sets of Permissions. Permissions ca
 - ViewInfrastructure - Allows viewing the infrastructure inventory of every configured connection (VM templates, content library items, ISOs, networks, datastores and hosts), and which projects each is assigned to. A project's members see the inventory of the connections assigned to their project with ViewProject.
 - ManageProjectGroups - Allows creating, editing and deleting [project groups](ProjectGroups.md) and managing every group's memberships and projects. A holder can make themselves a manager of any group, so grant it carefully.
 - ManageInfrastructure - Allows assigning inventory connections to projects, and, with ManageEnvironmentSets, creating Environment Set entries that read a connection's settings. Implies ViewInfrastructure.
+- UseAI - Allows using the [AI features](Ai.md): drafting Designs and Terraform and Ask AI. It is needed on top of the project permission each request already requires, because AI costs money and sends a Directory's files to an outside model. No role but Administrator has it, on an upgrade or a new installation, so an administrator adds it to each role that should use AI.
+- ViewAICosts - Allows seeing the estimated dollar costs in a project's AI usage. Without it the usage shows calls and tokens only. It is budget information, so only the Administrator role has it until an administrator grants it.
 
 The Administration area now can be accessed by any User with View or Manage Permission to an Administration function (e.g. ViewVLANs, ManageWorkspaces, etc), but only the areas they have Permissions for will be accessible in the sidebar menu.
 
@@ -58,6 +60,23 @@ For example, if you want to give a group of Users read-only access to a subset o
 Similarly, you can add Groups to certain Projects with Member or Manage Project Roles.
 
 Groups can also optionally be integrated with your Identity Provider. See Identity Provider Integration below.
+
+# Open Pages and Losing Access
+
+The UI receives live updates over SignalR (`/hubs/project`). A connection only receives a project's, workspace's or design's updates, or an admin page's, after joining it, and only reads a run's output stream after starting it, both with the permission the matching API request needs.
+
+Each join or stream is checked with the user's permissions at that moment, not those the connection had when it opened. When a change takes permissions away, Caster checks every connection of the affected users again, with their permissions read fresh, and ends what they may no longer see: the connection leaves the group, an output stream ends with an error, and the client is sent `SubscriptionsRevoked` with what it lost (`[{ "kind": "Project", "id": "..." }]`). A connection that loses a project also leaves its presence, so the others no longer see that user as having it open. The UI then leaves a project page it can no longer open. A re-check that stops partway, such as when a group can't be left or a dependency times out, closes the connection instead, so the client reconnects and joins everything again, each join checked afresh. These changes are re-checked:
+
+* a project membership removed or changed, for its user or every member of its group;
+* a project group membership removed or changed, and a project moved out of a project group;
+* a user removed from a group, or their group role changed, and a group renamed or deleted;
+* a user's system role changed, a user deleted, and a system role's permissions or name changed or the role deleted.
+
+A change to who may see a project (one of its memberships, a membership of its project group, or the project moving out of its group) re-checks every connection holding something of that project, whoever its user is: users who hold a group through their identity provider's token (`ClaimsTransformation:UseGroupsFromIdP`) have no membership rows to find them by. Renaming or deleting a group, or changing a system role, which a token can match by name (`UseRolesFromIdP`) and which can reach any project or admin page, re-checks every connection; only system administrators can make those changes. The re-check runs to the end even if the request that made the change is cancelled. A token group member's cached permissions aren't cleared by such a change, since they have no rows, so for twice `ClaimsTransformation:CacheExpirationSeconds` after it (an entry cached from permissions read just before the change expires a lifetime after it is stored) every join or output stream of that project (or of anything, after a change that re-checks every connection) reads permissions from the database rather than the cache. Cached permissions carry the number of such changes made before they were read, and are read again once another has been made, so none from before a change is used after it. A join already being opened when the change is made is re-checked once it is recorded.
+
+A project role whose permissions are edited is not re-checked: its holders keep their cached permissions until they expire, on connections and requests alike.
+
+Only the API instance that made the change knows its own connections. With several replicas, a connection to another instance keeps its subscriptions until it reconnects, though every join and stream it starts after its cached permissions expire is checked afresh.
 
 # Seed Data
 

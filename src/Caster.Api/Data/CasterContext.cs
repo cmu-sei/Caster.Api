@@ -62,6 +62,7 @@ public partial class CasterContext : EventPublishingDbContext
     public DbSet<ModuleScope> ModuleScopes { get; set; }
     public DbSet<ProjectModuleScope> ProjectModuleScopes { get; set; }
     public DbSet<ProjectGroupModuleScope> ProjectGroupModuleScopes { get; set; }
+    public DbSet<AiUsage> AiUsages { get; set; }
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
