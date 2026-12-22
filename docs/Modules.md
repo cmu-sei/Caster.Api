@@ -176,12 +176,13 @@ Each entry of a scope is a Module Path: a source's name (`cmu`) or, as before, a
 ### What is enforced
 
 * The Designer, the file editor's module insert and every Module lookup the API serves for a project only offer the Modules the project may use. This is enforced by the API: `GET api/modules?projectId=` lists a project's Modules (a `projectId` that names no project is `404`), and without `projectId` a member gets what their own projects together allow. Adding a Module outside the project's access to a Design (or switching a Design's Module to one) is refused.
+* [AI drafts](Ai.md) are offered only the Modules the project may use, so another organization's Modules are neither sent to the model nor suggested by it, and a Design cannot be created from a draft that holds one.
 * A Design that already uses a Module outside the project's access keeps working: the Module can still be looked up by that project, and plans and applies are unaffected. The Designer marks it as outside the project's Module Scopes.
 * The snippet the file editor inserts (`POST api/modules/snippet`) is scoped the same way. With `projectId` it needs `ViewProject` on that project (or `ViewProjects`) instead of `ViewModules`, so a project author does not need `ViewModules`, which would show every Module. A Module outside the project's access answers `404`, as for a missing version, and a Design that already uses it does not open it for a new snippet. A holder of `ViewModules` who names a project is held to its access too. Without `projectId` the endpoint is unchanged: `ViewModules`, any Module.
 
 ### What scopes do not restrict
 
-Module Scopes limit what the catalog offers and what the API serves: the Designer, the file editor's module insert, the snippet endpoint, `GET api/modules` and adding a Module to a Design. They are not an access boundary on the module repositories.
+Module Scopes limit what the catalog offers and what the API serves: the Designer, the file editor's module insert, the snippet endpoint, AI drafts, `GET api/modules` and adding a Module to a Design. They are not an access boundary on the module repositories.
 
 * Terraform at run time can still clone any configured source. Every plan and apply uses the same git credentials (the shared credential store or `CASTER_GIT_TOKEN`), whatever the project.
 * A file author can type any module source into a `.tf` file, for example `source = "git::https://git.example.com/sei/terraform-modules.git//foo?ref=v1"`, since the repository URL appears in every snippet. A project that is scoped away from a source can still pull it that way.

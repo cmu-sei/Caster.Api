@@ -11,6 +11,7 @@ using System.Threading.Tasks;
 using Caster.Api.Domain.Models;
 using Caster.Api.Domain.Services;
 using Caster.Api.Domain.Services.Inventory;
+using Caster.Api.Domain.Services.ModuleScopes;
 using Caster.Api.Domain.Services.Terraform;
 using Caster.Api.Features.Inventory;
 using Caster.Api.Features.Designs;
@@ -19,6 +20,7 @@ using Caster.Api.Infrastructure.Authorization;
 using Caster.Api.Infrastructure.Options;
 using Caster.Api.Tests.Features.Designs;
 using Caster.Api.Tests.Support;
+using Microsoft.Extensions.Options;
 using FilesDraftWithAi = Caster.Api.Features.Files.DraftWithAi;
 using DesignsDraftWithAi = Caster.Api.Features.Designs.DraftWithAi;
 
@@ -80,6 +82,14 @@ public class AiDraftGroundingTests(DatabaseFixture fixture) : DatabaseTestBase(f
         return new AiRunEnvironment(Db, builder, new ProjectInventoryConnections(Db, inventory, _authorization), inventory);
     }
 
+    // no Module Scope is seeded, so every project may use every Module; AiModuleScopeTests covers the scoped ones
+    private ModuleAccessService Modules()
+    {
+        var options = Substitute.For<IOptionsMonitor<TerraformOptions>>();
+        options.CurrentValue.Returns(new TerraformOptions());
+        return new ModuleAccessService(Db, _authorization, options);
+    }
+
     /// <param name="connections">The inventory connections assigned to the project; "default" when none are named.</param>
     private async Task<Directory> SeedDirectory(string providerContent = ProxmoxProvider, params string[] connections)
     {
@@ -93,7 +103,7 @@ public class AiDraftGroundingTests(DatabaseFixture fixture) : DatabaseTestBase(f
     }
 
     private FilesDraftWithAi.Drafter Drafter(IReadOnlyList<string> runVariables = null, IInventoryService inventory = null) =>
-        new(Db, _model, new AiOptions { Enabled = true }, new TerraformOptions(), Run(runVariables, inventory));
+        new(Db, _model, new AiOptions { Enabled = true }, new TerraformOptions(), Run(runVariables, inventory), Modules());
 
     [Fact]
     public async Task A_caller_who_can_read_the_projects_inventory_gets_a_draft_grounded_in_it()
@@ -102,7 +112,7 @@ public class AiDraftGroundingTests(DatabaseFixture fixture) : DatabaseTestBase(f
         MayReadProjectInventory(true);
         Answers(Answer);
 
-        var draft = await new FilesDraftWithAi.Handler(_authorization, Db, _model, new AiOptions { Enabled = true }, new TerraformOptions(), Run(), _task)
+        var draft = await new FilesDraftWithAi.Handler(_authorization, Db, _model, new AiOptions { Enabled = true }, new TerraformOptions(), Run(), Modules(), _task)
             .HandleRequest(new FilesDraftWithAi.Command { DirectoryId = directory.Id, Prompt = "a web server in a DMZ" }, Ct);
 
         Assert.Equal(AiTasks.Terraform, _calledFor);
@@ -194,7 +204,7 @@ public class AiDraftGroundingTests(DatabaseFixture fixture) : DatabaseTestBase(f
             Attacker = new AiBriefAttacker { EntryPoint = "kali" }
         };
 
-        var draft = await new DraftWithAiFromBrief.Handler(_authorization, Db, _model, new AiOptions { Enabled = true }, new TerraformOptions(), Run(), _task)
+        var draft = await new DraftWithAiFromBrief.Handler(_authorization, Db, _model, new AiOptions { Enabled = true }, new TerraformOptions(), Run(), Modules(), _task)
             .HandleRequest(new DraftWithAiFromBrief.Command { DirectoryId = directory.Id, Brief = brief, Instructions = "Reuse the range's provider." }, Ct);
 
         Assert.Equal(AiTasks.Brief, _calledFor);
@@ -223,7 +233,7 @@ public class AiDraftGroundingTests(DatabaseFixture fixture) : DatabaseTestBase(f
         await Seed(module);
         MayReadProjectInventory(true);
         Answers($$$"""{"designName":"lab","summary":"s","modules":[{"moduleId":"{{{module.Id}}}","name":"web","values":{"template_id":"9100"}}]}""");
-        var draft = await new DesignsDraftWithAi.Handler(_authorization, Db, _model, new AiOptions { Enabled = true }, new TerraformOptions(), Run(["PROXMOX_VE_ENDPOINT"]), _task)
+        var draft = await new DesignsDraftWithAi.Handler(_authorization, Db, _model, new AiOptions { Enabled = true }, new TerraformOptions(), Run(["PROXMOX_VE_ENDPOINT"]), Modules(), _task)
             .HandleRequest(new DesignsDraftWithAi.Command { DirectoryId = directory.Id, Prompt = "a web server" }, Ct);
 
         Assert.Equal(AiTasks.Design, _calledFor);

@@ -35,16 +35,22 @@ public static class DesignModuleValidation
             .Select(x => x.Directory.ProjectId)
             .SingleAsync(cancellationToken);
 
-        var path = await dbContext.Modules
-            .Where(x => x.Id == moduleId)
-            .Select(x => x.Path)
-            .SingleAsync(cancellationToken);
+        EnsureModuleAllowed(await moduleAccess.ForProject(projectId, cancellationToken), await ModulePath(dbContext, moduleId, cancellationToken), nameof(DesignModuleFields.ModuleId));
+    }
 
-        if (!(await moduleAccess.ForProject(projectId, cancellationToken)).Allows(path))
+    public static Task<string> ModulePath(CasterContext dbContext, Guid moduleId, CancellationToken cancellationToken) =>
+        dbContext.Modules.Where(x => x.Id == moduleId).Select(x => x.Path).SingleAsync(cancellationToken);
+
+    /// <summary>
+    /// The same for a Design that is not saved yet, reported against <paramref name="field"/> of the request.
+    /// </summary>
+    public static void EnsureModuleAllowed(ModuleAccess access, string path, string field)
+    {
+        if (!access.Allows(path))
         {
             throw new ValidationException(new Dictionary<string, string[]>
             {
-                [nameof(DesignModuleFields.ModuleId)] = [$"The module '{path}' is outside the Module Scopes of this project, which limit the modules it may use."]
+                [field] = [$"The module '{path}' is outside the Module Scopes of this project, which limit the modules it may use."]
             });
         }
     }

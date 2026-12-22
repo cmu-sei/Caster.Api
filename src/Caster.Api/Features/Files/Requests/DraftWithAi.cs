@@ -13,6 +13,7 @@ using Caster.Api.Domain.Models;
 using Caster.Api.Domain.Services;
 using Caster.Api.Domain.Services.Inventory;
 using Caster.Api.Domain.Services.Modules;
+using Caster.Api.Domain.Services.ModuleScopes;
 using Caster.Api.Features.Designs;
 using Caster.Api.Features.Shared;
 using Caster.Api.Features.Shared.Services;
@@ -66,7 +67,7 @@ public class DraftWithAi
         }
     }
 
-    public class Handler(ICasterAuthorizationService authorizationService, CasterContext dbContext, IAiModelClient aiModelClient, AiOptions aiOptions, TerraformOptions terraformOptions, AiRunEnvironment runEnvironment, IAiTaskContext aiTask) : BaseHandler<Command, AiTerraformDraft>
+    public class Handler(ICasterAuthorizationService authorizationService, CasterContext dbContext, IAiModelClient aiModelClient, AiOptions aiOptions, TerraformOptions terraformOptions, AiRunEnvironment runEnvironment, IModuleAccessService moduleAccess, IAiTaskContext aiTask) : BaseHandler<Command, AiTerraformDraft>
     {
         public override async Task<bool> Authorize(Command request, CancellationToken cancellationToken) =>
             await authorizationService.Authorize<Directory>(request.DirectoryId, [SystemPermission.EditProjects], [ProjectPermission.EditProject], cancellationToken)
@@ -77,7 +78,7 @@ public class DraftWithAi
         public override Task<AiTerraformDraft> HandleRequest(Command request, CancellationToken cancellationToken)
         {
             aiTask.Use(AiTasks.Terraform, request.DirectoryId);
-            return new Drafter(dbContext, aiModelClient, aiOptions, terraformOptions, runEnvironment)
+            return new Drafter(dbContext, aiModelClient, aiOptions, terraformOptions, runEnvironment, moduleAccess)
                 .Draft(request.DirectoryId, request.Prompt, request.FileId, request.Hypervisors, expected: null, cancellationToken);
         }
     }
@@ -85,7 +86,7 @@ public class DraftWithAi
     /// <summary>
     /// Drafts Terraform for a Directory from a request in words, which the free-text and brief routes both build.
     /// </summary>
-    public class Drafter(CasterContext dbContext, IAiModelClient aiModelClient, AiOptions aiOptions, TerraformOptions terraformOptions, AiRunEnvironment runEnvironment)
+    public class Drafter(CasterContext dbContext, IAiModelClient aiModelClient, AiOptions aiOptions, TerraformOptions terraformOptions, AiRunEnvironment runEnvironment, IModuleAccessService moduleAccess)
     {
         public async Task<AiTerraformDraft> Draft(Guid directoryId, string prompt, Guid? fileId, IReadOnlyList<string> requestedHypervisors, AiTopologyExpectations expected, CancellationToken cancellationToken)
         {
@@ -106,7 +107,7 @@ public class DraftWithAi
             var configured = await runEnvironment.HypervisorsAsync(directoryId, cancellationToken);
             var hypervisors = ResolveHypervisors(files, configured, requestedHypervisors, warnings);
             var inventory = await runEnvironment.InventoryAsync(directoryId, hypervisors, cancellationToken);
-            var catalog = await LoadCatalog(hypervisors, cancellationToken);
+            var catalog = await LoadCatalog(directoryId, hypervisors, cancellationToken);
             var input = await aiModelClient.InvokeToolAsync(
                 AiTerraformDraftBuilder.BuildSystemPrompt(catalog, inventory.BuildPromptSection(), await runEnvironment.ProviderVariablesAsync(directoryId, cancellationToken)),
                 AiTerraformDraftBuilder.BuildUserPrompt(prompt, files, await LoadDesigns(directoryId, cancellationToken), focus),
@@ -151,12 +152,16 @@ public class DraftWithAi
 
         // the modules Terraform runs can download, as the Design draft offers them: those that build on one of the draft's
         // hypervisors, or on any. With no hypervisor known, every module.
-        private async Task<List<AiCatalogModule>> LoadCatalog(string[] hypervisors, CancellationToken cancellationToken)
+        private async Task<List<AiCatalogModule>> LoadCatalog(Guid directoryId, string[] hypervisors, CancellationToken cancellationToken)
         {
             var modules = await dbContext.Modules
                 .Include(m => m.Versions)
                 .AsNoTracking()
                 .ToListAsync(cancellationToken);
+            // only what the project may use: another organization's modules are not named to the model, or by it
+            var projectId = await dbContext.Directories.Where(d => d.Id == directoryId).Select(d => d.ProjectId).SingleAsync(cancellationToken);
+            var access = await moduleAccess.ForProject(projectId, cancellationToken);
+            modules = modules.Where(m => access.Allows(m.Path)).ToList();
 
             // Modules that match no configured source came from the legacy Gitlab group.
             var fallbackSource = terraformOptions.GitlabGroupId.HasValue ? ModuleRepositoryDispatcher.GitlabSourceName : null;

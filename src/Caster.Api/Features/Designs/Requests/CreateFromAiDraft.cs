@@ -10,6 +10,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Caster.Api.Data;
 using Caster.Api.Domain.Models;
+using Caster.Api.Domain.Services.ModuleScopes;
 using Caster.Api.Features.DesignModules;
 using Caster.Api.Features.Shared;
 using Caster.Api.Features.Shared.Services;
@@ -64,7 +65,7 @@ public class CreateFromAiDraft
         }
     }
 
-    public class Handler(ICasterAuthorizationService authorizationService, CasterContext dbContext) : BaseHandler<Command, Design>
+    public class Handler(ICasterAuthorizationService authorizationService, CasterContext dbContext, IModuleAccessService moduleAccess) : BaseHandler<Command, Design>
     {
         public override async Task<bool> Authorize(Command request, CancellationToken cancellationToken) =>
             await authorizationService.Authorize<Directory>(request.DirectoryId, [SystemPermission.EditProjects], [ProjectPermission.EditProject], cancellationToken);
@@ -84,10 +85,14 @@ public class CreateFromAiDraft
             };
             dbContext.Designs.Add(design);
 
+            var projectId = await dbContext.Directories.Where(d => d.Id == request.DirectoryId).Select(d => d.ProjectId).SingleAsync(cancellationToken);
+            var access = await moduleAccess.ForProject(projectId, cancellationToken);
+
             var built = new List<(Domain.Models.DesignModule Module, ModuleVersion Version)>();
             for (var i = 0; i < request.Modules.Length; i++)
             {
                 var fields = request.Modules[i];
+                DesignModuleValidation.EnsureModuleAllowed(access, await DesignModuleValidation.ModulePath(dbContext, fields.ModuleId, cancellationToken), $"Modules[{i}].{nameof(fields.ModuleId)}");
                 var version = await dbContext.ModuleVersions
                     .AsNoTracking()
                     .FirstOrDefaultAsync(v => v.ModuleId == fields.ModuleId && v.Name == fields.ModuleVersion, cancellationToken);
