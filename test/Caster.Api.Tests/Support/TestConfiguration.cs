@@ -79,6 +79,8 @@ internal static class TestConfiguration
         ["Ai:Prices:test-model:CacheReadPerMillion"] = "0.2",
         ["Ai:Prices:test-model:CacheWritePerMillion"] = "2.5",
         ["Ai:Prices:us_test_env_model_1_0:InputPerMillion"] = "1",
+        // a mistyped price, too large for the cost of a call to be held
+        ["Ai:Prices:overflow-model:InputPerMillion"] = "10000000000000000000000",
         ["Ai:Prices:us_test_env_model_1_0:OutputPerMillion"] = "5",
     };
 

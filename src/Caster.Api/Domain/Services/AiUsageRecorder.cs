@@ -50,7 +50,7 @@ namespace Caster.Api.Domain.Services
             usage.Task = _task.Task ?? "other";
             usage.DirectoryId = _task.DirectoryId;
             usage.CreatedById = UserId();
-            usage.EstimatedCostMicros = AiPricing.CostMicros(_options.Prices, usage);
+            usage.EstimatedCostMicros = CostMicros(usage);
             try
             {
                 using var scope = _scopeFactory.CreateScope();
@@ -69,6 +69,20 @@ namespace Caster.Api.Domain.Services
             {
                 // the call already happened; losing its record must not lose the planner's draft
                 _logger.LogWarning(ex, "Could not record the AI usage of a {Task} call on {Model}", usage.Task, model);
+            }
+        }
+
+        // the call already happened, so a price too large to total leaves it uncosted rather than failing it
+        private long? CostMicros(AiUsage usage)
+        {
+            try
+            {
+                return AiPricing.CostMicros(_options.Prices, usage);
+            }
+            catch (OverflowException ex)
+            {
+                _logger.LogWarning(ex, "The Ai:Prices of {Model} are too large to cost a {Task} call", usage.Model, usage.Task);
+                return null;
             }
         }
 

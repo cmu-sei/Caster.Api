@@ -218,10 +218,12 @@ public class ProjectAiUsageRequestTests(DatabaseFixture fixture, CasterAppFactor
         Assert.Equal(709, row.EstimatedCostMicros);
     }
 
-    /// <summary>A price keyed as an environment variable can hold it costs the call; a model with no price leaves it null.</summary>
+    /// <summary>A price keyed as an environment variable can hold it costs the call; a model with no price, or
+    /// one too large to total, leaves it null: the call already happened, so it is recorded and not failed.</summary>
     [Theory]
     [InlineData("us.test.env-model-1.0", 6_000L)]
     [InlineData("other-model", null)]
+    [InlineData("overflow-model", null)]
     public async Task Record_costs_the_call_only_when_its_model_has_a_price(string model, long? cost)
     {
         var project = TestData.Project();
