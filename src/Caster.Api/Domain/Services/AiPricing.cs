@@ -13,6 +13,12 @@ namespace Caster.Api.Domain.Services;
 public static class AiPricing
 {
     /// <summary>
+    /// The most one call is taken to cost, $1,000,000. More is a mistyped price, and a stored cost near what a long holds
+    /// would overflow every total it is part of, long after the price was put right.
+    /// </summary>
+    public const long MaxCostMicros = 1_000_000_000_000;
+
+    /// <summary>
     /// A model's price. Environment variable names can't hold a model id's dots or hyphens, so a price keyed
     /// us_anthropic_claude_sonnet_5_5 is the price of us.anthropic.claude-sonnet-5-5.
     /// </summary>
@@ -31,15 +37,19 @@ public static class AiPricing
     /// The call's estimated cost in millionths of a US dollar, to the nearest one; null when its model has no price, which
     /// is not the same as a model priced at zero.
     /// </summary>
+    /// <exception cref="OverflowException">The price makes the call cost more than <see cref="MaxCostMicros"/></exception>
     public static long? CostMicros(IReadOnlyDictionary<string, AiPrice> prices, AiUsage call)
     {
         if (PriceFor(prices, call.Model) is not AiPrice price)
             return null;
         // dollars per million tokens is millionths of a dollar per token
-        return (long)Math.Round(
+        var micros =
             call.InputTokens * price.InputPerMillion
             + call.OutputTokens * price.OutputPerMillion
             + call.CacheReadTokens * price.CacheReadPerMillion
-            + call.CacheWriteTokens * price.CacheWritePerMillion);
+            + call.CacheWriteTokens * price.CacheWritePerMillion;
+        if (micros > MaxCostMicros)
+            throw new OverflowException($"The call would cost {micros} millionths of a dollar, more than a call can.");
+        return (long)Math.Round(micros);
     }
 }

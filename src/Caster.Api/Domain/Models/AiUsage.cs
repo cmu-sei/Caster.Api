@@ -39,7 +39,8 @@ public class AiUsage
 
     /// <summary>
     /// The estimated cost in millionths of a US dollar at the prices in effect when the call was made, so a later price
-    /// change leaves it alone. Null when the model had no price then; zero when its price was zero.
+    /// change leaves it alone. Null when the call could not be priced: the model had no price then, or one
+    /// too large to be right, which is logged. Zero when its price was zero.
     /// </summary>
     public long? EstimatedCostMicros { get; set; }
 
