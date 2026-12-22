@@ -75,6 +75,13 @@ public interface ITerraformEnvironmentBuilder
     /// entries are then neither passed nor checked, so one that isn't available doesn't block them.
     /// </param>
     Task<TerraformEnvironment> BuildAsync(Workspace workspace, IEnumerable<string> baselineNames, bool includeTerraformVariables = true, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The names, never the values, of the environment variables a run in <paramref name="directoryId"/> gets: the
+    /// global ones that reach runs, by the same rules as <see cref="BuildAsync"/>, and the environment-variable entries of
+    /// the project's Environment Sets, its own and its groups'. Ordinal order.
+    /// </summary>
+    Task<IReadOnlyList<string>> GetVariableNamesAsync(Guid directoryId, CancellationToken cancellationToken = default);
 }
 
 /// <remarks>
@@ -190,8 +197,9 @@ public class TerraformEnvironmentBuilder(
     /// The API's own environment variables that never reach a run, even with InheritAll on or an
     /// Inherit pattern that matches them. Infrastructure connections hold the hypervisor
     /// credentials the inventory reads with; they reach runs only through Environment Sets.
+    /// The Ai settings hold the model providers' API keys, which a run never needs.
     /// </summary>
-    private static readonly string[] HeldBackPrefixes = ["Infrastructure__", "Infrastructure:"];
+    private static readonly string[] HeldBackPrefixes = ["Infrastructure__", "Infrastructure:", "Ai__", "Ai:"];
 
     /// <summary>Whether an API environment variable is kept out of runs. See <see cref="HeldBackPrefixes"/>.</summary>
     public static bool IsHeldBack(string name) =>
@@ -223,6 +231,34 @@ public class TerraformEnvironmentBuilder(
         }
     }
 
+    public async Task<IReadOnlyList<string>> GetVariableNamesAsync(Guid directoryId, CancellationToken cancellationToken = default)
+    {
+        var variables = new Dictionary<string, string>(StringComparer.Ordinal);
+        AddGlobalVariables(variables, []);
+        var names = variables.Where(x => !string.IsNullOrWhiteSpace(x.Value)).Select(x => x.Key).ToHashSet(StringComparer.Ordinal);
+
+        using var scope = scopeFactory.CreateScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<CasterContext>();
+        var projectId = await dbContext.Directories
+            .AsNoTracking()
+            .Where(x => x.Id == directoryId)
+            .Select(x => (Guid?)x.ProjectId)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        // an entry a run would refuse is no variable it gets; a value that can't be read is still the name the run is
+        // given, and the run says why it can't start
+        var entries = projectId.HasValue ? (await GetProjectSets(dbContext, projectId.Value, cancellationToken)).SelectMany(x => x.Entries) : [];
+        foreach (var entry in entries.Where(x => x.Kind == EnvironmentSetEntryKind.EnvironmentVariable))
+        {
+            if (EnvironmentSetRules.GetTargetNameError(entry.Kind, entry.TargetName) is null)
+            {
+                names.Add(entry.EffectiveName);
+            }
+        }
+
+        return names.Order(StringComparer.Ordinal).ToArray();
+    }
+
     private async Task<List<EnvironmentSet>> GetEnvironmentSets(Guid workspaceId, CancellationToken cancellationToken)
     {
         using var scope = scopeFactory.CreateScope();
@@ -239,9 +275,14 @@ public class TerraformEnvironmentBuilder(
             return [];
         }
 
+        return await GetProjectSets(dbContext, projectId.Value, cancellationToken);
+    }
+
+    private static async Task<List<EnvironmentSet>> GetProjectSets(CasterContext dbContext, Guid projectId, CancellationToken cancellationToken)
+    {
         // The project's own sets and its group's, each once.
         var setIds = await dbContext.EffectiveSetAssignments()
-            .Where(x => x.ProjectId == projectId.Value)
+            .Where(x => x.ProjectId == projectId)
             .Select(x => x.EnvironmentSetId)
             .Distinct()
             .ToListAsync(cancellationToken);

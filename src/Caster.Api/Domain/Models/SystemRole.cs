@@ -53,7 +53,11 @@ public enum SystemPermission
     ViewEnvironmentSets,
     ManageEnvironmentSets,
     ManageInfrastructure,
-    ManageProjectGroups
+    ManageProjectGroups,
+    // AI costs money and sends a directory's files to an outside model, so it is a permission of its own
+    UseAI,
+    // the estimated dollar costs in a project's AI usage; budget information, so no seeded role but Administrator has it
+    ViewAICosts
 }
 
 /// <summary>
@@ -105,6 +109,8 @@ public class SystemRoleConfiguration : IEntityTypeConfiguration<SystemRole>
                 Name = "Content Developer",
                 AllPermissions = false,
                 Immutable = false,
+                // not UseAI: an AI call costs money and sends a directory's files to an outside model, so an
+                // administrator grants it on purpose, as with ViewAICosts
                 Permissions = [
                     SystemPermission.CreateProjects
                 ],
@@ -117,7 +123,8 @@ public class SystemRoleConfiguration : IEntityTypeConfiguration<SystemRole>
                 AllPermissions = false,
                 Immutable = false,
                 Permissions = Enum.GetValues<SystemPermission>()
-                    .Where(x => x.ToString().StartsWith("View"))
+                    // ViewAICosts is budget information, so it is granted on purpose
+                    .Where(x => x.ToString().StartsWith("View") && x != SystemPermission.ViewAICosts)
                     .ToList(),
                 Description = "Can perform all View actions, but not make any changes."
             }

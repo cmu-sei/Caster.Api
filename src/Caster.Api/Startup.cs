@@ -109,6 +109,8 @@ namespace Caster.Api
                     .AddScoped(config => config.GetService<IOptionsMonitor<FileVersionScrubOptions>>().CurrentValue);
 
             services.AddOptions()
+                .Configure<AiOptions>(Configuration.GetSection("Ai"))
+                    .AddScoped(config => config.GetService<IOptionsMonitor<AiOptions>>().CurrentValue)
                 .Configure<InfrastructureOptions>(Configuration.GetSection("Infrastructure"))
                     .AddScoped(config => config.GetService<IOptionsMonitor<InfrastructureOptions>>().CurrentValue);
 
@@ -214,6 +216,13 @@ namespace Caster.Api
             services.AddScoped<IGitlabRepositoryService, GitlabRepositoryService>();
             services.AddScoped<IArchiveService, ArchiveService>();
             services.AddScoped<IImportService, ImportService>();
+            // each AI task's calls go to its own provider and model, Bedrock unless Ai:Models names another
+            services.AddScoped<BedrockAiModelClient>();
+            services.AddScoped<OpenAiModelClient>();
+            services.AddScoped<IAiModelClient, AiModelRouter>();
+            services.AddScoped<IAiTaskContext, AiTaskContext>();
+            services.AddScoped<IAiUsageRecorder, AiUsageRecorder>();
+            services.AddHttpClient(nameof(OpenAiModelClient));
             services.AddScoped<IValidationService, ValidationService>();
             services.AddScoped<ICasterAuthorizationService, AuthorizationService>();
 
@@ -225,6 +234,7 @@ namespace Caster.Api
             services.AddScoped<Domain.Services.Terraform.ITerraformEnvironmentBuilder, Domain.Services.Terraform.TerraformEnvironmentBuilder>();
             services.AddScoped<Features.EnvironmentSets.IEnvironmentSetViews, Features.EnvironmentSets.EnvironmentSetViews>();
             services.AddScoped<Features.Inventory.ProjectInventoryConnections>();
+            services.AddScoped<Features.Designs.AiRunEnvironment>();
             services.AddScoped<Features.ProjectGroups.ProjectGroupAccess>();
             services.AddSingleton<Domain.Services.IAuthenticationService, Domain.Services.AuthenticationService>();
             services.AddSingleton<ILockService, LockService>();

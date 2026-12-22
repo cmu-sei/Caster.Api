@@ -517,6 +517,7 @@ public class GitModuleRepositoryProvider(
                     DateCreated = dateCreated,
                     Variables = ReadVariables(root),
                     Outputs = ReadOutputs(root),
+                    Providers = TerraformProviderReader.Read(root.LocalPath),
                 });
             }
         }
@@ -746,7 +747,12 @@ public class GitModuleRepositoryProvider(
     {
         var stored = await SourceModules(source)
             .AsNoTracking()
-            .Select(m => new { Missing = m.MissingSince != null, Tags = m.Versions.Select(v => v.Name).ToList() })
+            .Select(m => new
+            {
+                Missing = m.MissingSince != null,
+                ProvidersUnread = m.Versions.Any(v => v.Providers == null),
+                Tags = m.Versions.Select(v => v.Name).ToList()
+            })
             .ToListAsync(cancellationToken);
 
         // A marked Module's versions are left over from tags that no longer
@@ -755,6 +761,14 @@ public class GitModuleRepositoryProvider(
         var storedTags = stored.Where(m => !m.Missing).SelectMany(m => m.Tags).ToHashSet(StringComparer.Ordinal);
 
         if (!storedTags.SetEquals(tags))
+        {
+            return false;
+        }
+
+        // Versions synced before Caster read required_providers are read
+        // again once. A marked Module's are not: no read reaches them, so they
+        // would have the source cloned on every list.
+        if (stored.Any(m => !m.Missing && m.ProvidersUnread))
         {
             return false;
         }
