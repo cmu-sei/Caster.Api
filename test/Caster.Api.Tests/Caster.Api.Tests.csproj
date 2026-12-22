@@ -41,9 +41,9 @@
     Crucible.Common.Testing.
   -->
   <ItemGroup>
-    <PackageReference Include="xunit.v3" Version="4.0.1" />
-    <PackageReference Include="coverlet.MTP" Version="10.0.1" />
-    <PackageReference Include="NSubstitute" Version="6.0.0" />
+    <PackageReference Include="xunit.v3" Version="4.0.4" />
+    <PackageReference Include="coverlet.MTP" Version="10.1.1" />
+    <PackageReference Include="NSubstitute" Version="6.2.0" />
     <!-- Hosts Caster.Api in process over TestServer, so the tests drive the real Startup, on a PostgreSQL
          database per test; brings the SignalR client ProjectHub's real-connection tests use. -->
     <PackageReference Include="Crucible.Common.Testing" Version="0.1.0" />
