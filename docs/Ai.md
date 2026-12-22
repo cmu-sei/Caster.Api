@@ -27,7 +27,7 @@ Nothing a model returns is saved on its own. Each feature returns a draft or a l
 
 As environment variables, the same settings are `Ai__Enabled`, `Ai__ModelId`, `Ai__Models__terraform__Provider` and so on.
 
-- **Enabled** turns the features on. With it off, the draft and Ask AI endpoints answer 409 with "AI drafting is not enabled on this server", which the UI shows in the dialog or panel.
+- **Enabled** turns the features on. With it off, no new call goes to a model: the Design draft, Terraform draft, scenario brief and Ask AI endpoints answer 409 with "AI drafting is not enabled on this server", which the UI shows in the dialog or panel. What AI already produced still works: a reviewed Design draft can be created, reviewed Terraform files and an Ask AI proposal can be applied, the draft options report `enabled: false`, and the project's AI usage can be read. Blueprint's `Ai:Enabled` stops new model calls the same way.
 - **Region** and **ModelId** pick the Bedrock model. Credentials come from the default AWS chain (environment variables, a profile, or an instance or pod role), never from Caster's settings.
 - **FallbackModelId** is tried once when the model's safety classifiers decline a request. Empty means no retry.
 - **MaxTokens** limits one answer. Answers are streamed, so it can be well past what an unstreamed request would finish in. A draft cut off at the limit says it ran out of output tokens.
