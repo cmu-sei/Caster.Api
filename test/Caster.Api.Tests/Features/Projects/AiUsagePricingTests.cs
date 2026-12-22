@@ -33,14 +33,14 @@ public class AiUsagePricingTests
     {
         var prices = new Dictionary<string, AiPrice> { [key] = Sonnet };
 
-        Assert.Same(Sonnet, GetAiUsage.PriceFor(prices, "us.anthropic.claude-sonnet-5-5"));
-        Assert.Null(GetAiUsage.PriceFor(prices, "us.anthropic.claude-haiku-5-5"));
-        Assert.Null(GetAiUsage.PriceFor(prices, null));
+        Assert.Same(Sonnet, AiPricing.PriceFor(prices, "us.anthropic.claude-sonnet-5-5"));
+        Assert.Null(AiPricing.PriceFor(prices, "us.anthropic.claude-haiku-5-5"));
+        Assert.Null(AiPricing.PriceFor(prices, null));
     }
 
     /// <summary>
     /// A price set as the environment variables Ai__Prices__us_anthropic_claude_sonnet_5_5__InputPerMillion and
-    /// ..OutputPerMillion binds to that key, prices the Sonnet inference profile's calls, and leaves nothing unpriced.
+    /// ..OutputPerMillion binds to that key, and prices the Sonnet inference profile's calls.
     /// </summary>
     [Fact]
     public void A_price_set_as_an_environment_variable_estimates_the_cost_of_its_model()
@@ -54,17 +54,10 @@ public class AiUsagePricingTests
             .Build()
             .GetSection("Ai")
             .Get<AiOptions>();
-        List<GetAiUsage.AiUsageBucket> rows =
-        [
-            new() { Task = AiTasks.Terraform, Model = "us.anthropic.claude-sonnet-5-5", Calls = 1, InputTokens = 45565, OutputTokens = 39573, FirstCall = DateTime.UtcNow, LastCall = DateTime.UtcNow }
-        ];
-
-        var summary = GetAiUsage.Summarize(Guid.NewGuid(), "p", rows, options.Prices);
+        var call = new AiUsage { Model = "us.anthropic.claude-sonnet-5-5", InputTokens = 45565, OutputTokens = 39573 };
 
         // 45,565 in at $3 and 39,573 out at $15 a million: $0.136695 + $0.593595
-        Assert.Equal(730_290, summary.EstimatedCostMicros);
-        Assert.Equal(730_290, Assert.Single(summary.ByTask).EstimatedCostMicros);
-        Assert.Empty(summary.Unpriced);
+        Assert.Equal(730_290, AiPricing.CostMicros(options.Prices, call));
     }
 
     /// <summary>The usage a Messages API answer reports is read whole, a refusal included.</summary>
@@ -80,20 +73,39 @@ public class AiUsagePricingTests
         Assert.Equal((0, 0, null), (empty.InputTokens, empty.OutputTokens, empty.StopReason));
     }
 
-    /// <summary>A call made with no task named is totalled as other; the rounding is to the nearest millionth.</summary>
+    /// <summary>Each kind of token is charged at its own rate, and the total is rounded to the nearest millionth of a dollar.</summary>
     [Fact]
-    public void Summarize_rounds_to_millionths_and_puts_an_untagged_call_under_other()
+    public void CostMicros_charges_each_kind_of_token_and_rounds_to_millionths()
     {
-        var prices = new Dictionary<string, AiPrice> { ["m"] = new() { InputPerMillion = 3, OutputPerMillion = 15 } };
+        var prices = new Dictionary<string, AiPrice> { ["m"] = new() { InputPerMillion = 3, OutputPerMillion = 15, CacheReadPerMillion = 0.3m, CacheWritePerMillion = 3.75m } };
+
+        // 30 + 1,500 + 300 + 37.5 + 0.3
+        Assert.Equal(1868, AiPricing.CostMicros(prices, new AiUsage { Model = "m", InputTokens = 10, OutputTokens = 100, CacheReadTokens = 1001, CacheWriteTokens = 10 }));
+    }
+
+    /// <summary>A model priced at zero is free; one with no price has no cost to know.</summary>
+    [Fact]
+    public void CostMicros_tells_a_free_model_from_an_unpriced_one()
+    {
+        var prices = new Dictionary<string, AiPrice> { ["free"] = new() };
+
+        Assert.Equal(0, AiPricing.CostMicros(prices, new AiUsage { Model = "free", InputTokens = 1000 }));
+        Assert.Null(AiPricing.CostMicros(prices, new AiUsage { Model = "other", InputTokens = 1000 }));
+        Assert.Null(AiPricing.CostMicros(null, new AiUsage { Model = "free", InputTokens = 1000 }));
+    }
+
+    /// <summary>A call made with no task named is totalled as other.</summary>
+    [Fact]
+    public void Summarize_puts_an_untagged_call_under_other()
+    {
         List<GetAiUsage.AiUsageBucket> rows =
         [
-            new() { Task = null, Model = "m", Calls = 1, InputTokens = 1, OutputTokens = 0, FirstCall = DateTime.UtcNow, LastCall = DateTime.UtcNow },
-            new() { Task = AiTasks.Design, Model = "m", Calls = 1, InputTokens = 0, OutputTokens = 1, FirstCall = DateTime.UtcNow, LastCall = DateTime.UtcNow }
+            new() { Task = null, Model = "m", Calls = 1, InputTokens = 1, OutputTokens = 0, Priced = 1, EstimatedCostMicros = 3, FirstCall = DateTime.UtcNow, LastCall = DateTime.UtcNow },
+            new() { Task = AiTasks.Design, Model = "m", Calls = 1, InputTokens = 0, OutputTokens = 1, Priced = 1, EstimatedCostMicros = 15, FirstCall = DateTime.UtcNow, LastCall = DateTime.UtcNow }
         ];
 
-        var summary = GetAiUsage.Summarize(Guid.NewGuid(), "p", rows, prices);
+        var summary = GetAiUsage.Summarize(Guid.NewGuid(), "p", rows);
 
-        // $0.000003 and $0.000015
         Assert.Equal(18, summary.EstimatedCostMicros);
         Assert.Equal([AiTasks.Design, "other"], summary.ByTask.ConvertAll(t => t.Name));
     }
@@ -107,7 +119,7 @@ public class AiUsagePricingTests
         var logger = new RecordingLogger<AiUsageRecorder>();
         var task = new AiTaskContext();
         task.Use(AiTasks.Design, Guid.NewGuid());
-        var recorder = new AiUsageRecorder(scopes, task, Substitute.For<IIdentityResolver>(), logger);
+        var recorder = new AiUsageRecorder(scopes, task, Substitute.For<IIdentityResolver>(), new AiOptions(), logger);
 
         await recorder.RecordAsync("test-model", JsonDocument.Parse("""{"usage":{"input_tokens":1}}""").RootElement, CancellationToken.None);
 

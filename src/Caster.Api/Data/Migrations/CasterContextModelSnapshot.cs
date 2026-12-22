@@ -54,6 +54,10 @@ namespace Caster.Api.Data.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("directory_id");
 
+                    b.Property<long?>("EstimatedCostMicros")
+                        .HasColumnType("bigint")
+                        .HasColumnName("estimated_cost_micros");
+
                     b.Property<int>("InputTokens")
                         .HasColumnType("integer")
                         .HasColumnName("input_tokens");

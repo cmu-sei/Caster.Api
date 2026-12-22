@@ -128,7 +128,9 @@ These rules are checked twice: when the change is proposed, and again against th
 
 Every call to a model is recorded against the project of the Directory it was for, with its task, model and tokens (input, output and cache reads and writes), and whether a safety classifier declined it, which is billed too. `GET api/projects/{id}/ai-usage` returns a project's usage in all and by task, and the UI shows it in the project's side panel.
 
-The estimated cost uses `Ai:Prices`, in US dollars per million tokens, keyed by model or inference profile id. A key matches ignoring punctuation, so an environment variable can price `us.anthropic.claude-sonnet-5-5` as `Ai__Prices__us_anthropic_claude_sonnet_5_5__InputPerMillion`. The cost is returned in millionths of a dollar, from the calls whose models have a price. A model with no price is counted in tokens only and listed as unpriced. `Prices` ships empty.
+The estimated cost uses `Ai:Prices`, in US dollars per million tokens, keyed by model or inference profile id. A key matches ignoring punctuation, so an environment variable can price `us.anthropic.claude-sonnet-5-5` as `Ai__Prices__us_anthropic_claude_sonnet_5_5__InputPerMillion`. The cost is returned in millionths of a dollar.
+
+Each call's cost is worked out when the call is recorded, and stored with it. Changing a price applies to later calls only; what past calls cost stays as it was. A call to a model with no price is counted in tokens only, and its model is listed as unpriced. Adding the price later does not cost the calls already made, so set `Prices`, which ships empty, before turning AI on. A price of 0 is a price: those calls count as free, not unpriced.
 
 ## Endpoints and permissions
 

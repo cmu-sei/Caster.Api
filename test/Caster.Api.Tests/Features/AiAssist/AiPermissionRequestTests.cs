@@ -98,7 +98,6 @@ public class AiPermissionRequestTests(DatabaseFixture fixture, AiAppFactory fact
 
         var usage = await ReadAsync<ProjectAiUsage>(await Client(actor).GetAsync($"api/projects/{project.Id}/ai-usage", Ct));
 
-        // 1,000 tokens in at $2 and 1,000 out at $10 a million
         Assert.Equal(12_000, usage.EstimatedCostMicros);
     }
 
@@ -118,6 +117,7 @@ public class AiPermissionRequestTests(DatabaseFixture fixture, AiAppFactory fact
         Model = model,
         InputTokens = input,
         OutputTokens = output,
+        EstimatedCostMicros = 12_000,
         DateCreated = DateTime.UtcNow
     };
 }

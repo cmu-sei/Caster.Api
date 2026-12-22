@@ -10,6 +10,7 @@ using Caster.Api.Data;
 using Caster.Api.Domain.Models;
 using Caster.Api.Infrastructure.Extensions;
 using Caster.Api.Infrastructure.Identity;
+using Caster.Api.Infrastructure.Options;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -31,13 +32,15 @@ namespace Caster.Api.Domain.Services
         private readonly IServiceScopeFactory _scopeFactory;
         private readonly IAiTaskContext _task;
         private readonly IIdentityResolver _identity;
+        private readonly AiOptions _options;
         private readonly ILogger<AiUsageRecorder> _logger;
 
-        public AiUsageRecorder(IServiceScopeFactory scopeFactory, IAiTaskContext task, IIdentityResolver identity, ILogger<AiUsageRecorder> logger)
+        public AiUsageRecorder(IServiceScopeFactory scopeFactory, IAiTaskContext task, IIdentityResolver identity, AiOptions options, ILogger<AiUsageRecorder> logger)
         {
             _scopeFactory = scopeFactory;
             _task = task;
             _identity = identity;
+            _options = options;
             _logger = logger;
         }
 
@@ -47,6 +50,7 @@ namespace Caster.Api.Domain.Services
             usage.Task = _task.Task ?? "other";
             usage.DirectoryId = _task.DirectoryId;
             usage.CreatedById = UserId();
+            usage.EstimatedCostMicros = AiPricing.CostMicros(_options.Prices, usage);
             try
             {
                 using var scope = _scopeFactory.CreateScope();

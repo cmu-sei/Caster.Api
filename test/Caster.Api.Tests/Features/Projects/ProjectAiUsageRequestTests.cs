@@ -19,9 +19,9 @@ using Project = Caster.Api.Domain.Models.Project;
 namespace Caster.Api.Tests.Features.Projects;
 
 /// <summary>
-/// GET api/projects/{id}/ai-usage: what drafting with AI used in a project, by task, priced from the Ai:Prices
-/// setting (<c>TestConfiguration</c> prices test-model and us_test_env_model_1_0), and the recorder that writes
-/// each call against the Project of the Directory it was made in.
+/// GET api/projects/{id}/ai-usage: what drafting with AI used in a project, by task, with the cost each call was
+/// recorded with, and the recorder that writes each call against the Project of the Directory it was made in, costed from
+/// the Ai:Prices setting (<c>TestConfiguration</c> prices test-model and us_test_env_model_1_0).
 /// </summary>
 public class ProjectAiUsageRequestTests(DatabaseFixture fixture, CasterAppFactory factory) : ApiTestBase(fixture, factory)
 {
@@ -34,17 +34,16 @@ public class ProjectAiUsageRequestTests(DatabaseFixture fixture, CasterAppFactor
         var project = TestData.Project("Harbor");
         var other = TestData.Project("Other");
         await Seed(project, other,
-            Usage(project, AiTasks.Terraform, "test-model", 45565, 39573),
-            Usage(project, AiTasks.Terraform, "test-model", 1000, 1000, stopReason: "refusal"),
-            Usage(project, AiTasks.Design, "test-model", 2000, 3000, cacheRead: 10000, cacheWrite: 1000),
-            Usage(other, AiTasks.Design, "test-model", 99999, 99999));
+            Usage(project, AiTasks.Terraform, "test-model", 45565, 39573, cost: 486_860),
+            Usage(project, AiTasks.Terraform, "test-model", 1000, 1000, stopReason: "refusal", cost: 12_000),
+            Usage(project, AiTasks.Design, "test-model", 2000, 3000, cacheRead: 10000, cacheWrite: 1000, cost: 38_500),
+            Usage(other, AiTasks.Design, "test-model", 99999, 99999, cost: 1_199_988));
         var actor = await Actor().WithSystemPermissions(SystemPermission.ViewAICosts).OnProject(project, [ProjectPermission.ViewProject]).SeedAsync();
 
         var usage = await ReadAsync<ProjectAiUsage>(await Client(actor).GetAsync($"api/projects/{project.Id}/ai-usage", Ct));
 
         Assert.Equal((project.Id, "Harbor"), (usage.ProjectId, usage.Name));
         Assert.Equal((3, 1, 48565L, 43573L, 10000L, 1000L), (usage.Calls, usage.Refused, usage.InputTokens, usage.OutputTokens, usage.CacheReadTokens, usage.CacheWriteTokens));
-        // 48,565 in at $2, 43,573 out at $10, 10,000 cache reads at $0.20 and 1,000 cache writes at $2.50 a million
         Assert.Equal(537_360, usage.EstimatedCostMicros);
         Assert.Empty(usage.Unpriced);
         Assert.Equal([AiTasks.Design, AiTasks.Terraform], usage.ByTask.Select(t => t.Name));
@@ -56,17 +55,17 @@ public class ProjectAiUsageRequestTests(DatabaseFixture fixture, CasterAppFactor
 
     /// <summary>
     /// The calls are totalled in the database, one bucket for each task and model, and the buckets add up to what the calls
-    /// do one by one: a task that used two models prices each at its own rate, the first and last calls are the earliest and
+    /// do one by one: a task that used two models adds up the costs of both, the first and last calls are the earliest and
     /// latest of any bucket, and token totals past what an int holds still add up.
     /// </summary>
     [Fact]
     public async Task Get_totals_the_calls_of_each_task_across_its_models()
     {
         var project = TestData.Project();
-        var first = Usage(project, AiTasks.Terraform, "test-model", 1000, 1000);
-        var middle = Usage(project, AiTasks.Terraform, "test-model", 2000, 3000, stopReason: "refusal");
-        var early = Usage(project, AiTasks.Design, "test-model", 1000, 1000);
-        var last = Usage(project, AiTasks.Design, "test-model", 1000, 1000);
+        var first = Usage(project, AiTasks.Terraform, "test-model", 1000, 1000, cost: 12_000);
+        var middle = Usage(project, AiTasks.Terraform, "test-model", 2000, 3000, stopReason: "refusal", cost: 34_000);
+        var early = Usage(project, AiTasks.Design, "test-model", 1000, 1000, cost: 12_000);
+        var last = Usage(project, AiTasks.Design, "test-model", 1000, 1000, cost: 12_000);
         var large = Usage(project, AiTasks.Terraform, "other-model", 1_500_000_000, 0);
         var larger = Usage(project, AiTasks.Terraform, "other-model", 1_500_000_000, 0);
         await Seed(project, first, middle, early, last, large, larger);
@@ -81,7 +80,7 @@ public class ProjectAiUsageRequestTests(DatabaseFixture fixture, CasterAppFactor
 
         var terraform = usage.ByTask.Single(t => t.Name == AiTasks.Terraform);
         Assert.Equal((4, 1, 3_000_003_000L, 4000L), (terraform.Calls, terraform.Refused, terraform.InputTokens, terraform.OutputTokens));
-        // only test-model has a price: 3,000 in at $2 and 4,000 out at $10 a million
+        // only the test-model calls were recorded with a cost
         Assert.Equal(46_000, terraform.EstimatedCostMicros);
         Assert.Equal(["other-model"], usage.Unpriced);
         Assert.Equal((6, 3_000_005_000L), (usage.Calls, usage.InputTokens));
@@ -90,24 +89,39 @@ public class ProjectAiUsageRequestTests(DatabaseFixture fixture, CasterAppFactor
     }
 
     /// <summary>
-    /// A price keyed as an environment variable can hold it prices the model; a model with no price is left out of the
-    /// estimate, which totals the rest, and is named so it can be priced.
+    /// A call recorded without a cost is left out of the estimate, which totals the rest, and its model is named, even when
+    /// other calls to it were priced. A free call is priced: its cost is zero.
     /// </summary>
     [Fact]
-    public async Task Get_estimates_the_priced_calls_and_names_the_unpriced_models()
+    public async Task Get_totals_the_priced_calls_and_names_the_models_with_unpriced_ones()
     {
         var project = TestData.Project();
         await Seed(project,
-            Usage(project, AiTasks.Terraform, "us.test.env-model-1.0", 1000, 1000),
+            Usage(project, AiTasks.Terraform, "priced-later", 1000, 1000),
+            Usage(project, AiTasks.Terraform, "priced-later", 1000, 1000, cost: 6_000),
+            Usage(project, AiTasks.Design, "free-model", 1000, 1000, cost: 0),
             Usage(project, AiTasks.Brief, "other-model", 1000, 1000));
 
         var usage = await ReadAsync<ProjectAiUsage>(await RootClient.GetAsync($"api/projects/{project.Id}/ai-usage", Ct));
 
-        // 1,000 tokens in at $1 and 1,000 out at $5 a million
         Assert.Equal(6_000, usage.EstimatedCostMicros);
-        Assert.Equal(["other-model"], usage.Unpriced);
+        Assert.Equal(["other-model", "priced-later"], usage.Unpriced);
+        Assert.Equal(0, usage.ByTask.Single(t => t.Name == AiTasks.Design).EstimatedCostMicros);
         Assert.Null(usage.ByTask.Single(t => t.Name == AiTasks.Brief).EstimatedCostMicros);
         Assert.Equal(6_000, usage.ByTask.Single(t => t.Name == AiTasks.Terraform).EstimatedCostMicros);
+    }
+
+    /// <summary>What a call cost stays what it was recorded with, though Ai:Prices would now price it differently.</summary>
+    [Fact]
+    public async Task Get_keeps_the_cost_a_call_was_recorded_with_when_the_price_has_changed()
+    {
+        var project = TestData.Project();
+        // recorded when input was $3 a million; TestConfiguration now has test-model at $2
+        await Seed(project, Usage(project, AiTasks.Design, "test-model", 10_000_000, 0, cost: 30_000_000));
+
+        var usage = await ReadAsync<ProjectAiUsage>(await RootClient.GetAsync($"api/projects/{project.Id}/ai-usage", Ct));
+
+        Assert.Equal(30_000_000, usage.EstimatedCostMicros);
     }
 
     [Fact]
@@ -200,6 +214,24 @@ public class ProjectAiUsageRequestTests(DatabaseFixture fixture, CasterAppFactor
         var row = await db.AiUsages.SingleAsync(u => u.DirectoryId == directory.Id, Ct);
         Assert.Equal((project.Id, AiTasks.Terraform, "test-model", userId), (row.ProjectId, row.Task, row.Model, row.CreatedById));
         Assert.Equal((100, 50, 7, 3, "tool_use"), (row.InputTokens, row.OutputTokens, row.CacheReadTokens, row.CacheWriteTokens, row.StopReason));
+        // 100 in at $2, 50 out at $10, 7 cache reads at $0.20 and 3 cache writes at $2.50 a million: 708.9
+        Assert.Equal(709, row.EstimatedCostMicros);
+    }
+
+    /// <summary>A price keyed as an environment variable can hold it costs the call; a model with no price leaves it null.</summary>
+    [Theory]
+    [InlineData("us.test.env-model-1.0", 6_000L)]
+    [InlineData("other-model", null)]
+    public async Task Record_costs_the_call_only_when_its_model_has_a_price(string model, long? cost)
+    {
+        var project = TestData.Project();
+        var directory = TestData.Directory(project);
+        await Seed(project, directory);
+
+        await RecordInARequest(Guid.NewGuid(), AiTasks.Terraform, directory.Id, """{"usage":{"input_tokens":1000,"output_tokens":1000}}""", model);
+
+        await using var db = NewContext();
+        Assert.Equal(cost, (await db.AiUsages.SingleAsync(u => u.DirectoryId == directory.Id, Ct)).EstimatedCostMicros);
     }
 
     /// <summary>What a project cost stays recorded when the project is deleted, with no project to show it under.</summary>
@@ -221,7 +253,7 @@ public class ProjectAiUsageRequestTests(DatabaseFixture fixture, CasterAppFactor
     }
 
     // the recorder runs inside a request, whose test database the session header names
-    private async Task RecordInARequest(Guid userId, string task, Guid directoryId, string message)
+    private async Task RecordInARequest(Guid userId, string task, Guid directoryId, string message, string model = "test-model")
     {
         var accessor = Factory.Services.GetRequiredService<IHttpContextAccessor>();
         var request = new DefaultHttpContext { User = new ClaimsPrincipalBuilder().WithUserId(userId).Build() };
@@ -232,7 +264,7 @@ public class ProjectAiUsageRequestTests(DatabaseFixture fixture, CasterAppFactor
             using var scope = Factory.Services.CreateScope();
             scope.ServiceProvider.GetRequiredService<IAiTaskContext>().Use(task, directoryId);
             await scope.ServiceProvider.GetRequiredService<IAiUsageRecorder>()
-                .RecordAsync("test-model", JsonDocument.Parse(message).RootElement, Ct);
+                .RecordAsync(model, JsonDocument.Parse(message).RootElement, Ct);
         }
         finally
         {
@@ -241,7 +273,7 @@ public class ProjectAiUsageRequestTests(DatabaseFixture fixture, CasterAppFactor
     }
 
     private static AiUsage Usage(Project project, string task, string model, int input, int output,
-        int cacheRead = 0, int cacheWrite = 0, string stopReason = "tool_use") => new()
+        int cacheRead = 0, int cacheWrite = 0, string stopReason = "tool_use", long? cost = null) => new()
         {
             Id = Guid.NewGuid(),
             ProjectId = project.Id,
@@ -252,6 +284,7 @@ public class ProjectAiUsageRequestTests(DatabaseFixture fixture, CasterAppFactor
             CacheReadTokens = cacheRead,
             CacheWriteTokens = cacheWrite,
             StopReason = stopReason,
+            EstimatedCostMicros = cost,
             DateCreated = DateTime.UtcNow
         };
 }
