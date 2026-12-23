@@ -13,6 +13,7 @@ using Caster.Api.Domain.Models;
 using Caster.Api.Domain.Services;
 using Caster.Api.Domain.Services.Inventory;
 using Caster.Api.Domain.Services.Modules;
+using Caster.Api.Domain.Services.ModuleScopes;
 using Caster.Api.Features.Shared;
 using Caster.Api.Features.Shared.Services;
 using Caster.Api.Infrastructure.Authorization;
@@ -65,7 +66,7 @@ public class DraftWithAi
         }
     }
 
-    public class Handler(ICasterAuthorizationService authorizationService, CasterContext dbContext, IAiModelClient aiModelClient, AiOptions aiOptions, TerraformOptions terraformOptions, AiRunEnvironment runEnvironment, IAiTaskContext aiTask) : BaseHandler<Command, AiDesignDraft>
+    public class Handler(ICasterAuthorizationService authorizationService, CasterContext dbContext, IAiModelClient aiModelClient, AiOptions aiOptions, TerraformOptions terraformOptions, AiRunEnvironment runEnvironment, IModuleAccessService moduleAccess, IAiTaskContext aiTask) : BaseHandler<Command, AiDesignDraft>
     {
         public override async Task<bool> Authorize(Command request, CancellationToken cancellationToken) =>
             await authorizationService.Authorize<Directory>(request.DirectoryId, [SystemPermission.EditProjects], [ProjectPermission.EditProject], cancellationToken)
@@ -80,11 +81,11 @@ public class DraftWithAi
             var hypervisors = AiDesignDraftBuilder.ResolveHypervisors(
                 await runEnvironment.HypervisorsAsync(request.DirectoryId, cancellationToken), request.Hypervisors, warnings);
 
-            var catalog = await LoadCatalog(hypervisors, cancellationToken);
+            var catalog = await LoadCatalog(request.DirectoryId, hypervisors, cancellationToken);
             if (catalog.Count == 0)
                 throw new ConflictException(hypervisors == null
-                    ? "There are no module versions that Terraform runs can download. Import modules first."
-                    : $"There are no module versions for {string.Join(" or ", hypervisors)} that Terraform runs can download.");
+                    ? "There are no module versions this project may use that Terraform runs can download. Import modules first, or check its Module Scopes."
+                    : $"There are no module versions for {string.Join(" or ", hypervisors)} this project may use that Terraform runs can download.");
 
             var inventory = await runEnvironment.InventoryAsync(request.DirectoryId, hypervisors, cancellationToken);
             aiTask.Use(AiTasks.Design, request.DirectoryId);
@@ -104,12 +105,16 @@ public class DraftWithAi
         }
 
         // The model is offered the highest version of each module, as the Design editor defaults to.
-        private async Task<List<AiCatalogModule>> LoadCatalog(string[] hypervisors, CancellationToken cancellationToken)
+        private async Task<List<AiCatalogModule>> LoadCatalog(Guid directoryId, string[] hypervisors, CancellationToken cancellationToken)
         {
             var modules = await dbContext.Modules
                 .Include(m => m.Versions)
                 .AsNoTracking()
                 .ToListAsync(cancellationToken);
+            // only what the project may use: another organization's modules are not named to the model, or by it
+            var projectId = await dbContext.Directories.Where(d => d.Id == directoryId).Select(d => d.ProjectId).SingleAsync(cancellationToken);
+            var access = await moduleAccess.ForProject(projectId, cancellationToken);
+            modules = modules.Where(m => access.Allows(m.Path)).ToList();
 
             // Modules that match no configured source came from the legacy Gitlab group.
             var fallbackSource = terraformOptions.GitlabGroupId.HasValue ? ModuleRepositoryDispatcher.GitlabSourceName : null;

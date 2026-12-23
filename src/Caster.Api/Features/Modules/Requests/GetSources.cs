@@ -41,6 +41,7 @@ namespace Caster.Api.Features.Modules
                             : ModuleSourceUrl.Check(x.Source.Url) == ModuleSourceUrlCheck.Usable
                                 ? ModuleSourceUrl.Sanitize(x.Source.Url)
                                 : null,
+                        Shared = x.Source.Shared,
                         LastAttempt = x.Status?.LastAttempt,
                         LastSuccess = x.Status?.LastSuccess,
                         State = x.Status?.State,
