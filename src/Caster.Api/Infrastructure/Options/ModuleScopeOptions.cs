@@ -24,14 +24,16 @@ public static class ModuleScopeOptionsExtensions
 {
     /// <summary>
     /// The names of the configured sources every project may use, as they prefix a Module's Path.
-    /// An entry with no name or no url is ignored, as everywhere else, and a name listed twice
-    /// (compared case insensitively, as source names are) counts once.
+    /// An entry with no name or no url is ignored, as everywhere else. When a name is listed twice
+    /// (compared case insensitively, as source names are), only the first entry is a source, so
+    /// only its Shared counts.
     /// </summary>
     public static string[] SharedSourceNames(this TerraformOptions options) =>
         (options?.ModuleSources ?? [])
-            .Where(x => x is { Shared: true, IsConfigured: true })
+            .Where(x => x is { IsConfigured: true })
+            .DistinctBy(x => x.Name, StringComparer.OrdinalIgnoreCase)
+            .Where(x => x.Shared)
             .Select(x => x.Name)
-            .DistinctBy(x => x, StringComparer.OrdinalIgnoreCase)
             .Order(StringComparer.Ordinal)
             .ToArray();
 }

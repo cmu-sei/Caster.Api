@@ -104,6 +104,26 @@ public class ModuleAccessTests
         Assert.Equal(["stock"], options.SharedSourceNames());
     }
 
+    /// <summary>
+    /// The first configured entry with a name is the source Caster uses (<c>ModuleRepositoryDispatcher.GetSources</c>),
+    /// so a later entry with that name is ignored, and so is its Shared.
+    /// </summary>
+    [Fact]
+    public void A_repeated_name_is_shared_only_when_its_first_configured_entry_is()
+    {
+        var options = new TerraformOptions
+        {
+            ModuleSources =
+            [
+                Source("cmu", false), Source("CMU", true),
+                Source("stock", true), Source("stock", false),
+                Source("half", false, url: ""), Source("half", true),
+            ]
+        };
+
+        Assert.Equal(["half", "stock"], options.SharedSourceNames());
+    }
+
     [Fact]
     public void There_are_no_shared_sources_by_default()
     {
